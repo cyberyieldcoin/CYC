@@ -168,6 +168,7 @@ def main():
     fork_tests()
     network_persistence_tests()
     seed_tests()
+    platform_tests()
     ui_rpc_tests()
     return node
 
@@ -493,6 +494,37 @@ def network_persistence_tests():
     finally:
         if proc.poll() is None:
             proc.kill()
+
+def platform_tests():
+    # 各平台默认数据目录（Windows=%APPDATA%\CYC，Bitcoin Core 风格）
+    real_platform = sys.platform
+    real_appdata = os.environ.get('APPDATA')
+    try:
+        sys.platform = 'win32'
+        os.environ['APPDATA'] = r'C:\Users\test\AppData\Roaming'
+        check('Windows默认datadir为%APPDATA%\\CYC', '平台适配',
+              cycd.default_datadir() ==
+              os.path.join(r'C:\Users\test\AppData\Roaming', 'CYC'),
+              cycd.default_datadir())
+        del os.environ['APPDATA']
+        check('Windows无APPDATA时回退Roaming', '平台适配',
+              cycd.default_datadir().endswith(
+                  os.path.join('AppData', 'Roaming', 'CYC')),
+              cycd.default_datadir())
+        sys.platform = 'darwin'
+        check('Mac默认datadir不变', '平台适配',
+              cycd.default_datadir().endswith('Library/Application Support/CYC'),
+              cycd.default_datadir())
+        sys.platform = 'linux'
+        check('Linux默认datadir不变', '平台适配',
+              cycd.default_datadir().endswith('/.cyc'),
+              cycd.default_datadir())
+    finally:
+        sys.platform = real_platform
+        if real_appdata is None:
+            os.environ.pop('APPDATA', None)
+        else:
+            os.environ['APPDATA'] = real_appdata
 
 def seed_tests():
     # 内置种子常量正确

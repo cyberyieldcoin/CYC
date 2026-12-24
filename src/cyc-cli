@@ -9,8 +9,14 @@ def main(argv=None):
         description=f'Cyber Yield Coin (CYC) Core {VERSION} 命令行客户端')
     ap.add_argument('-version', '--version', action='version',
                     version=f'CYC Core version {VERSION}')
-    default_dir = os.path.expanduser('~/Library/Application Support/CYC') \
-        if sys.platform == 'darwin' else os.path.expanduser('~/.cyc')
+    if sys.platform == 'darwin':
+        default_dir = os.path.expanduser('~/Library/Application Support/CYC')
+    elif sys.platform == 'win32':
+        default_dir = os.path.join(
+            os.environ.get('APPDATA') or os.path.expanduser('~/AppData/Roaming'),
+            'CYC')
+    else:
+        default_dir = os.path.expanduser('~/.cyc')
     ap.add_argument('-datadir', '--datadir', default=default_dir, help='数据目录')
     ap.add_argument('-rpcport', '--rpcport', type=int, default=28332, help='RPC 端口')
     ap.add_argument('command', nargs='+', help='RPC 命令及参数，如 getblockcount / sendtoaddress 地址 金额 费率sat/字节')

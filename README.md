@@ -27,7 +27,28 @@ Then unzip it. The package follows the Bitcoin Core layout: `CYC-Qt.app`,
 `bin/cycd`, `bin/cyc-cli`, `bin/cyc-tx`, `bin/cyc-wallet`, `lib/`, `doc/`,
 `README.md`, `SHA256SUMS`.
 
+## Download (Windows, 64-bit)
+
+Release package: `CYC-Core-1.0.0-win64.zip` (11,753,688 bytes,
+SHA-256 `a4ae647f68afe73a7b5ac35a1ff5e81b9228359d0c69c0bcc6f39ef1ccb83536`).
+
+It is stored in this repository base64-encoded at
+[releases/CYC-Core-1.0.0-win64.zip.b64](releases/CYC-Core-1.0.0-win64.zip.b64).
+Download that file, then decode it in PowerShell:
+
+```powershell
+certutil -decode CYC-Core-1.0.0-win64.zip.b64 CYC-Core-1.0.0-win64.zip
+certutil -hashfile CYC-Core-1.0.0-win64.zip SHA256   # must match the SHA-256 above
+```
+
+Then unzip it. The package follows the Bitcoin Core layout: `CYC-Qt.exe`,
+`bin\*.bat`, `lib\`, `doc\`, `README.md`, `SHA256SUMS`, plus a bundled
+official python.org embeddable Python 3.13.17 (64-bit) in `python\` — no
+Python installation is needed. Wallet and chain data live in `%APPDATA%\CYC`.
+
 ## Run
+
+macOS:
 
 1. Double-click `CYC-Qt.app`. The wallet opens in your browser.
 2. If macOS blocks it (unsigned app): open **System Settings → Privacy &
@@ -36,6 +57,14 @@ Then unzip it. The package follows the Bitcoin Core layout: `CYC-Qt.app`,
 3. It needs a working system `python3`. If the launcher says it is missing,
    run `xcode-select --install` in Terminal to install Apple's Command Line
    Tools, then open CYC-Qt again.
+
+Windows:
+
+1. Double-click `CYC-Qt.exe`. The wallet opens in your browser.
+2. If Windows SmartScreen blocks it (unsigned app): click **More info**,
+   then **Run anyway**.
+3. On startup it automatically connects to the built-in seed node and syncs
+   the chain — no configuration needed. Open **Settings → Mining…** to mine.
 
 ## Mine
 
@@ -60,9 +89,11 @@ Everyone runs the same built-in genesis block.
 ## Build from source
 
 ```sh
-python3 build_package.py        # assembles the release package and zip
-python3 tests/run_tests.py      # consensus / wallet / mining tests
-python3 tests/package_tests.py  # package checks
+python3 build_package.py            # macOS release package and zip
+python3 build_windows_package.py    # Windows release package and zip
+python3 tests/run_tests.py          # consensus / wallet / mining tests
+python3 tests/package_tests.py      # macOS package checks
+python3 tests/windows_package_tests.py  # Windows package checks
 ```
 
 Source is in `src/` (`cycd.py`, `cyc_crypto.py`, `ui.html`, and the

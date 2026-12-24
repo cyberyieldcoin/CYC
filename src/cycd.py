@@ -1401,7 +1401,8 @@ class Node:
         if not worker or not os.path.exists(worker):
             return None, f'miner worker script not found: {worker}', False
         env = {k: os.environ[k] for k in
-               ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot')
+               ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot',
+                'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'windir')
                if k in os.environ}
         env['PYTHONDONTWRITEBYTECODE'] = '1'
         procs, readers = [], []
@@ -1432,11 +1433,16 @@ class Node:
                 pass
         try:
             for i in range(nproc):
+                popen_kw = {}
+                if sys.platform == 'win32':
+                    # 矿工子进程不要弹黑色控制台窗口
+                    popen_kw['creationflags'] = \
+                        getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
                 proc = subprocess.Popen(
                     [sys.executable, worker],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE, text=True, bufsize=1,
-                    cwd=os.path.dirname(worker), env=env)
+                    cwd=os.path.dirname(worker), env=env, **popen_kw)
                 job = json.dumps({
                     'prefix': base64.b64encode(prefix).decode(),
                     'suffix': base64.b64encode(suffix).decode(),
@@ -2523,10 +2529,33 @@ def parse_conf(path):
     return conf
 
 def default_datadir():
-    return os.path.expanduser('~/Library/Application Support/CYC') \
-        if sys.platform == 'darwin' else os.path.expanduser('~/.cyc')
+    if sys.platform == 'darwin':
+        return os.path.expanduser('~/Library/Application Support/CYC')
+    if sys.platform == 'win32':
+        # Bitcoin Core Windows 风格：%APPDATA%\CYC
+        appdata = os.environ.get('APPDATA') or \
+            os.path.expanduser('~/AppData/Roaming')
+        return os.path.join(appdata, 'CYC')
+    return os.path.expanduser('~/.cyc')
+
+def _fix_std_streams():
+    # Windows: pythonw 无控制台时 sys.stdout/stderr 为 None，print 会崩；
+    # 控制台代码页非 UTF-8（如 cp1252）时中文打印也会 UnicodeEncodeError。
+    for name in ('stdout', 'stderr'):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            try:
+                setattr(sys, name, open(os.devnull, 'w', encoding='utf-8'))
+            except OSError:
+                pass
+            continue
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
 
 def main(argv=None):
+    _fix_std_streams()
     ap = argparse.ArgumentParser(
         prog='cycd', description=f'Cyber Yield Coin (CYC) Core {VERSION} 守护进程'
         '（本地测试，中本聪原版规则，无真实价值）')
@@ -2551,7 +2580,8 @@ def main(argv=None):
                     help='允许同 WiFi 访问 UI（私钥操作仍仅本机）')
     ap.add_argument('-open-browser', '--open-browser', action='store_true')
     args = ap.parse_args(argv)
-    datadir = os.path.expanduser(args.datadir or default_datadir())
+    datadir = os.path.expanduser(os.path.expandvars(
+        args.datadir or default_datadir()))
     os.makedirs(datadir, exist_ok=True)
     conf_path = args.conf or os.path.join(datadir, 'cyc.conf')
     conf = parse_conf(conf_path)

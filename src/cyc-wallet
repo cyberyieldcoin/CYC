@@ -17,8 +17,14 @@ def main(argv=None):
         description=f'Cyber Yield Coin (CYC) Core {VERSION} 钱包工具（相当于 bitcoin-wallet）')
     ap.add_argument('-version', '--version', action='version',
                     version=f'CYC Core version {VERSION}')
-    default_dir = os.path.expanduser('~/Library/Application Support/CYC') \
-        if sys.platform == 'darwin' else os.path.expanduser('~/.cyc')
+    if sys.platform == 'darwin':
+        default_dir = os.path.expanduser('~/Library/Application Support/CYC')
+    elif sys.platform == 'win32':
+        default_dir = os.path.join(
+            os.environ.get('APPDATA') or os.path.expanduser('~/AppData/Roaming'),
+            'CYC')
+    else:
+        default_dir = os.path.expanduser('~/.cyc')
     ap.add_argument('-datadir', '--datadir', default=default_dir, help='数据目录')
     ap.add_argument('-wallet', '--wallet', default='default', help='钱包名')
     ap.add_argument('command', nargs='?', default='info',
