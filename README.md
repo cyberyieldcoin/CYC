@@ -1,12 +1,12 @@
 # Cyber Yield Coin (CYC)
 
-一种点对点的电子现金系统——中本聪 2008 年白皮书与 2009 年原始设计的忠实复刻。
+A peer-to-peer electronic cash system — a faithful replica of Satoshi Nakamoto's 2008 whitepaper and the original 2009 design.
 
-- 总量 21,000,000 CYC，初始补贴 50，每 210,000 个区块减半
-- 双重 SHA-256 工作量证明，目标 10 分钟一个区块，每 2,016 个区块重定难度
-- 挖矿奖励成熟期 100 个区块，手续费归矿工，最重链规则解决分叉
-- 只做中本聪原版：不含 SegWit、Taproot、闪电网络、助记词等后来添加的功能
+- Maximum supply 21,000,000 CYC, initial subsidy 50, halving every 210,000 blocks
+- Double SHA-256 proof-of-work, 10-minute target block time, difficulty retargeted every 2,016 blocks
+- Coinbase maturity of 100 blocks, transaction fees paid to the miner, forks resolved by the heaviest-chain rule
+- Satoshi's original design only: no SegWit, Taproot, Lightning Network, mnemonic phrases, or other later additions
 
-白皮书：[doc/CYC-白皮书.md](doc/CYC-白皮书.md)
+Whitepaper: [doc/whitepaper.md](doc/whitepaper.md)
 
-CYC 是独立的本地测试链，与比特币网络互不连通，其币不具有真实价值，不得公开售卖或用于募集资金。
+CYC is an independent local test chain, not connected to the Bitcoin network. Its coins have no real value and must not be publicly sold or used to raise funds.
