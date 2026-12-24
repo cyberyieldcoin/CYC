@@ -20,9 +20,11 @@ bar) titled `CYC Core - <wallet name>`. Closing the window stops the node.
 | Windows (64-bit) | `CYC-Core-1.0.0-win64.zip` | 7,822,712 bytes | `09e66d104cb4c7f0756db46685bb3cdd622df0d7da5274b5baa5b42d1c1db6d7` |
 | Linux (x86_64) | `CYC-Core-1.0.0-x86_64-linux-gnu.tar.gz` | 193,615 bytes | `ebd93aea54b45fd30cd2c71ef0c0bc2022e4f6098255356c9a46d5d89d1e6428` |
 
-Download from the repository's Releases page. The packages are also stored
-in this repository base64-encoded under `releases/`; decode with
-`base64 -d` (macOS: `base64 -D`) and verify the SHA-256 above before use.
+Download from the repository's Releases page. The macOS and Linux packages
+are also stored in this repository base64-encoded under `releases/`;
+decode with `base64 -d` (macOS: `base64 -D`) and verify the SHA-256 above
+before use. The Windows package is on the Releases page (or build it from
+source).
 
 ### macOS
 
