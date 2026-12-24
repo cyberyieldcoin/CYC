@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""cyc-cli：CYC Core 命令行（相当于 bitcoin-cli）。用法：cyc-cli getblockcount"""
+import argparse, base64, json, os, sys, urllib.request, urllib.error
+VERSION = '1.0.0'
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='cyc-cli',
+        description=f'Cyber Yield Coin (CYC) Core {VERSION} 命令行客户端')
+    ap.add_argument('-version', '--version', action='version',
+                    version=f'CYC Core version {VERSION}')
+    default_dir = os.path.expanduser('~/Library/Application Support/CYC') \
+        if sys.platform == 'darwin' else os.path.expanduser('~/.cyc')
+    ap.add_argument('-datadir', '--datadir', default=default_dir, help='数据目录')
+    ap.add_argument('-rpcport', '--rpcport', type=int, default=28332, help='RPC 端口')
+    ap.add_argument('command', nargs='+', help='RPC 命令及参数，如 getblockcount / sendtoaddress 地址 金额 费率sat/字节')
+    args = ap.parse_args(argv)
+    cookie_path = os.path.join(os.path.expanduser(args.datadir), '.cookie')
+    try:
+        with open(cookie_path) as f:
+            cookie = f.read().strip()
+    except Exception:
+        print('找不到节点 cookie，节点可能没启动。先双击 CYC-Qt.app 或运行 cycd。', file=sys.stderr)
+        return 1
+    method = args.command[0]
+    params = []
+    for p in args.command[1:]:
+        if p in ('true', 'false'):
+            params.append(p == 'true'); continue
+        try:
+            params.append(int(p)); continue
+        except ValueError:
+            pass
+        try:
+            params.append(float(p)); continue
+        except ValueError:
+            params.append(p)
+    body = json.dumps({'method': method, 'params': params, 'id': 'cyc-cli'}).encode()
+    req = urllib.request.Request(f'http://127.0.0.1:{args.rpcport}/rpc', data=body,
+        headers={'Content-Type': 'application/json',
+                 'Authorization': 'Basic ' + base64.b64encode(cookie.encode()).decode()})
+    timeout = None if method in ('generatetoaddress',) else 120
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        data = json.loads(e.read().decode())
+    except Exception as e:
+        print('连不上 CYC 节点（127.0.0.1:%d）：%s' % (args.rpcport, e), file=sys.stderr)
+        return 1
+    if data.get('error'):
+        print('错误：' + str(data['error'].get('message', data['error'])), file=sys.stderr)
+        return 1
+    result = data.get('result')
+    print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

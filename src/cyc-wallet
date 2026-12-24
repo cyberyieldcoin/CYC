@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""cyc-wallet：CYC 钱包工具（相当于 bitcoin-wallet）。不打印私钥。"""
+import argparse, json, os, sys
+VERSION = '1.0.0'
+_here = os.path.dirname(os.path.abspath(__file__))
+for _cand in (_here, os.path.join(_here, '..', 'lib', 'cyc'),
+              os.path.join(_here, '..', 'CYC-Qt.app', 'Contents', 'MacOS')):
+    if os.path.exists(os.path.join(_cand, 'cycd.py')):
+        sys.path.insert(0, _cand); break
+
+def wallet_path(datadir, name):
+    return os.path.join(os.path.expanduser(datadir), 'wallets', name, 'wallet.dat')
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='cyc-wallet',
+        description=f'Cyber Yield Coin (CYC) Core {VERSION} 钱包工具（相当于 bitcoin-wallet）')
+    ap.add_argument('-version', '--version', action='version',
+                    version=f'CYC Core version {VERSION}')
+    default_dir = os.path.expanduser('~/Library/Application Support/CYC') \
+        if sys.platform == 'darwin' else os.path.expanduser('~/.cyc')
+    ap.add_argument('-datadir', '--datadir', default=default_dir, help='数据目录')
+    ap.add_argument('-wallet', '--wallet', default='default', help='钱包名')
+    ap.add_argument('command', nargs='?', default='info',
+                    choices=['create', 'info'], help='create 新建钱包 / info 查看钱包信息')
+    args = ap.parse_args(argv)
+    path = wallet_path(args.datadir, args.wallet)
+    if args.command == 'create':
+        if os.path.exists(path):
+            print(f'错误：钱包已存在 {path}', file=sys.stderr); return 1
+        import cycd
+        node = cycd.Node(args.datadir, wallet_name=args.wallet)
+        print(f'钱包已创建：{path}')
+        print('原版钱包未加密：立即备份 wallet.dat，丢了币就没了（无助记词恢复）。')
+        print('keypool 预生成地址：', len(node.wallet.get('keypool', [])))
+        print('地址数：', len(node.wallet['addresses']))
+        return 0
+    if not os.path.exists(path):
+        print(f'错误：钱包不存在 {path}（先运行 cyc-wallet create）', file=sys.stderr)
+        return 1
+    try:
+        with open(path, encoding='utf-8') as f:
+            wallet = json.load(f)
+    except Exception as e:
+        print('错误：钱包文件损坏：' + str(e), file=sys.stderr); return 1
+    info = {'name': args.wallet, 'path': path,
+            'format': wallet.get('format', 'legacy'),
+            'encrypted': False,
+            'addresses': len(wallet.get('addresses', [])),
+            'keypool_size': len(wallet.get('keypool', [])),
+            'created_at': wallet.get('created_at'),
+            'backup_note': '备份 wallet.dat 文件并离线保存；未加密，谁拿到谁能花币；'
+                           '丢了备份币就没了（无助记词恢复）。'}
+    print(json.dumps(info, ensure_ascii=False, indent=2))
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

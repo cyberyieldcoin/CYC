@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cyber Yield Coin Core - Wallet</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,"Helvetica Neue",Arial,sans-serif;background:#f0f0f0;color:#222;font-size:14px}
+.menubar{background:#ececec;border-bottom:1px solid #c8c8c8;padding:2px 8px;display:flex;gap:2px;position:relative;z-index:20}
+.menubar .menu{position:relative}
+.menubar button.top{background:none;border:0;padding:4px 10px;font-size:14px;cursor:pointer;border-radius:3px}
+.menubar button.top:hover,.menubar .menu.open button.top{background:#d8e6f5}
+.dropdown{display:none;position:absolute;top:100%;left:0;background:#fff;border:1px solid #b8b8b8;box-shadow:0 4px 14px rgba(0,0,0,.18);min-width:230px;padding:4px 0}
+.menu.open .dropdown{display:block}
+.dropdown button{display:block;width:100%;text-align:left;background:none;border:0;padding:5px 16px;font-size:14px;cursor:pointer}
+.dropdown button:hover{background:#3875d7;color:#fff}
+.dropdown hr{border:0;border-top:1px solid #ddd;margin:4px 0}
+.toolbar{background:linear-gradient(#f7f7f7,#e4e4e4);border-bottom:1px solid #bdbdbd;display:flex;align-items:stretch;padding:4px 8px;gap:2px}
+.toolbar button{background:none;border:1px solid transparent;border-radius:4px;padding:5px 14px 4px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:13px;color:#333;min-width:84px}
+.toolbar button svg{width:32px;height:32px}
+.toolbar button:hover{background:#eaf1fa}
+.toolbar button.on{background:#dbe7f6;border-color:#9db9dd}
+main{background:#fff;min-height:calc(100vh - 150px);padding:22px 30px 30px}
+section{display:none}section.on{display:block}
+h2{font-size:17px;margin:0 0 14px}
+.ov{display:flex;gap:50px;flex-wrap:wrap}
+.ov .left{min-width:340px}
+.ov .right{flex:1;min-width:360px}
+.bal{border-collapse:collapse}
+.bal td{padding:3px 0}
+.bal td.amt{text-align:right;padding-left:36px;font-variant-numeric:tabular-nums}
+.bal tr.total td{border-top:1px solid #999;font-weight:600;padding-top:6px}
+.note{color:#666;font-size:13px;margin-top:14px;max-width:420px;line-height:1.5}
+.recent{list-style:none;margin:0;padding:0}
+.recent li{display:flex;align-items:center;gap:10px;padding:6px 4px;border-bottom:1px solid #eee}
+.recent .ic{width:22px;height:22px;flex:0 0 auto}
+.recent .amt{margin-left:auto;font-variant-numeric:tabular-nums}
+.recent .pos{color:#1a7f37}.recent .neg{color:#c0392b}
+.recent .when{color:#666;font-size:13px}
+table.grid{width:100%;border-collapse:collapse;background:#fff}
+table.grid th{background:#f0f0f0;border:1px solid #d0d0d0;padding:5px 8px;text-align:left;font-weight:600}
+table.grid td{border:1px solid #e2e2e2;padding:5px 8px;vertical-align:top}
+table.grid tr:nth-child(even) td{background:#f7f9fc}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;word-break:break-all}
+.form{max-width:860px}
+.form .row{display:flex;align-items:center;gap:10px;margin:10px 0}
+.form label{width:110px;text-align:right;color:#333;flex:0 0 auto}
+.form input[type=text],.form input[type=number],.form select{flex:1;padding:6px 8px;border:1px solid #b5b5b5;border-radius:3px;font-size:14px;background:#fff;color:#222}
+.form .hint{margin-left:120px;color:#666;font-size:13px}
+.btn{background:linear-gradient(#fdfdfd,#e8e8e8);border:1px solid #a8a8a8;border-radius:4px;padding:6px 18px;font-size:14px;cursor:pointer}
+.btn:hover{background:#eaf1fa}
+.btn.primary{background:linear-gradient(#fdfdfd,#dfe9f5);border-color:#7d9cc4}
+.btn:disabled{color:#999;cursor:default}
+.smallbtn{background:linear-gradient(#fdfdfd,#ececec);border:1px solid #b0b0b0;border-radius:3px;padding:2px 10px;font-size:13px;cursor:pointer;margin-right:4px}
+fieldset{border:1px solid #c8c8c8;border-radius:4px;margin:16px 0;padding:12px 16px;max-width:860px}
+legend{padding:0 6px;font-weight:600}
+pre{background:#fff;border:1px solid #c8c8c8;padding:10px;overflow:auto;max-height:420px;font-size:13px;white-space:pre-wrap;word-break:break-all}
+.statusbar{position:fixed;left:0;right:0;bottom:0;background:#ececec;border-top:1px solid #c0c0c0;display:flex;align-items:center;gap:14px;padding:4px 12px;font-size:13px;color:#333;z-index:20}
+.statusbar .right{margin-left:auto;display:flex;gap:14px;align-items:center}
+.statusbar svg{width:16px;height:16px;vertical-align:-3px}
+#toast{position:fixed;left:50%;bottom:44px;transform:translateX(-50%);background:#333;color:#fff;padding:9px 18px;border-radius:4px;display:none;max-width:92vw;z-index:30;font-size:14px}
+a{color:#1a5fb4}
+.warn{border:1px solid #d8b25a;background:#fdf6e0;padding:10px 14px;border-radius:4px;max-width:860px;line-height:1.5}
+</style></head><body>
+
+<div class="menubar" id="menubar">
+ <div class="menu"><button class="top">File</button><div class="dropdown">
+  <button onclick="location.href='/api/backup'">Backup Wallet…</button>
+  <button onclick="show('receive')">Receiving addresses…</button>
+  <button onclick="show('keys')">Import Private Key…</button>
+  <hr><button onclick="quitNode()">Exit</button>
+ </div></div>
+ <div class="menu"><button class="top">Settings</button><div class="dropdown">
+  <button onclick="show('mining')">Mining…</button>
+  <button onclick="show('peers')">Peers…</button>
+  <button onclick="validateChain()">Verify Chain…</button>
+ </div></div>
+ <div class="menu"><button class="top">Tools</button><div class="dropdown">
+  <button onclick="show('explorer')">Block Explorer</button>
+  <button onclick="show('console')">Debug window (Console)</button>
+  <button onclick="show('keys')">Private Keys / UTXOs</button>
+ </div></div>
+ <div class="menu"><button class="top">Help</button><div class="dropdown">
+  <button onclick="aboutBox()">About Cyber Yield Coin Core</button>
+ </div></div>
+</div>
+
+<div class="toolbar" id="toolbar">
+ <button data-t="overview" class="on" title="Show general overview of wallet">
+  <svg viewBox="0 0 32 32"><path d="M4 15 L16 4 L28 15 L25 15 L25 27 L19 27 L19 20 L13 20 L13 27 L7 27 L7 15 Z" fill="#f7931a" stroke="#c46a00"/></svg>
+  Overview</button>
+ <button data-t="send" title="Send coins to a CYC address">
+  <svg viewBox="0 0 32 32"><path d="M3 16 L29 4 L19 28 L15 19 Z" fill="#4a90d9" stroke="#2f6dab"/><path d="M15 19 L29 4" stroke="#2f6dab" fill="none"/></svg>
+  Send</button>
+ <button data-t="receive" title="Request payments (generates QR codes and cyc: URIs)">
+  <svg viewBox="0 0 32 32"><rect x="4" y="4" width="10" height="10" fill="none" stroke="#333" stroke-width="2"/><rect x="7" y="7" width="4" height="4" fill="#333"/><rect x="18" y="4" width="10" height="10" fill="none" stroke="#333" stroke-width="2"/><rect x="21" y="7" width="4" height="4" fill="#333"/><rect x="4" y="18" width="10" height="10" fill="none" stroke="#333" stroke-width="2"/><rect x="7" y="21" width="4" height="4" fill="#333"/><path d="M18 18h4v4h-4zM24 22h4v6h-6v-4h2zM18 26h2v2h-2z" fill="#333"/></svg>
+  Receive</button>
+ <button data-t="transactions" title="Browse transaction history">
+  <svg viewBox="0 0 32 32"><rect x="5" y="4" width="22" height="24" fill="#fff" stroke="#888"/><path d="M9 10h14M9 15h14M9 20h9" stroke="#4a90d9" stroke-width="2.4"/></svg>
+  Transactions</button>
+</div>
+
+<main>
+<section id="overview" class="on">
+ <div class="ov">
+  <div class="left">
+   <h2>Balances</h2>
+   <table class="bal">
+    <tr><td>Available:</td><td class="amt" id="b-avail">0.00000000 CYC</td></tr>
+    <tr><td>Pending:</td><td class="amt" id="b-pend">0.00000000 CYC</td></tr>
+    <tr id="imm-row" style="display:none"><td>Immature:</td><td class="amt" id="b-imm">0.00000000 CYC</td></tr>
+    <tr class="total"><td>Total:</td><td class="amt" id="b-total">0.00000000 CYC</td></tr>
+   </table>
+  </div>
+  <div class="right">
+   <h2>Recent transactions</h2>
+   <ul class="recent" id="recent"><li class="when">No transactions yet.</li></ul>
+  </div>
+ </div>
+</section>
+
+<section id="send">
+ <div class="form">
+  <div class="row"><label>Pay to:</label><input type="text" id="s-to" class="mono" placeholder="Enter a CYC address (e.g. C…)"></div>
+  <div class="row"><label>Label:</label><input type="text" id="s-label" placeholder="Enter a label for this address to add it to your address book"></div>
+  <div class="row"><label>Amount:</label><input type="number" id="s-amount" step="0.00000001" min="0" style="flex:0 0 220px"><span>CYC</span>
+   <span class="when" id="s-balance" style="color:#666"></span></div>
+  <fieldset><legend>Transaction Fee</legend>
+   <div class="row"><label>Fee rate:</label>
+    <select id="s-tier" onchange="tierChange()" style="flex:0 0 240px">
+     <option value="1">Slow (1 sat/byte)</option>
+     <option value="5" selected>Normal (5 sat/byte)</option>
+     <option value="20">Fast (20 sat/byte)</option>
+     <option value="custom">Custom</option>
+    </select>
+    <input type="number" id="s-rate" step="0.1" value="5" style="flex:0 0 110px"><span>sat/byte</span></div>
+   <div class="hint" id="s-estimate">Fee = fee rate × transaction size. Fees are paid to the miner.</div>
+  </fieldset>
+  <div class="row" style="justify-content:flex-end">
+   <button class="btn" onclick="clearSend()">Clear All</button>
+   <button class="btn primary" onclick="sendTx()">Send</button>
+  </div>
+ </div>
+</section>
+
+<section id="receive">
+ <div class="form">
+  <div class="row"><label>Label:</label><input type="text" id="r-label" placeholder="Enter a label for this address to add it to your address book"></div>
+  <div class="row" style="justify-content:flex-end">
+   <button class="btn" onclick="document.getElementById('r-label').value=''">Clear</button>
+   <button class="btn primary" onclick="newAddress()">Create new receiving address</button></div>
+ </div>
+ <h2 style="margin-top:26px">Receiving addresses</h2>
+ <div id="r-list"></div>
+</section>
+
+<section id="transactions">
+ <h2>Transactions</h2>
+ <div id="t-list"></div>
+</section>
+
+<section id="mining">
+ <h2>Mining</h2>
+ <div class="form">
+  <table class="bal">
+   <tr><td>Status:</td><td class="amt" id="m-state">-</td></tr>
+   <tr><td>Difficulty:</td><td class="amt" id="m-diff">-</td></tr>
+   <tr><td>Hashrate (measured):</td><td class="amt" id="m-hashrate">-</td></tr>
+   <tr><td>Expected time per block:</td><td class="amt" id="m-eta">-</td></tr>
+   <tr><td>Blocks mined (session) / hashes tried:</td><td class="amt" id="m-blocks">-</td></tr>
+   <tr><td>Blocks until retarget:</td><td class="amt" id="m-retarget">-</td></tr>
+  </table>
+  <p class="note" id="m-error" style="max-width:860px;color:#b00020;display:none"></p>
+  <p class="note" id="m-target" style="max-width:860px"></p>
+  <div class="row"><label>Miner address:</label><select id="m-miner"></select></div>
+  <div class="row"><label>Threads:</label>
+   <select id="m-threads" style="flex:0 0 120px"><option>1</option><option>2</option><option>4</option><option>8</option></select>
+   <label style="width:auto">Coinbase output:</label>
+   <select id="m-style" style="flex:0 0 240px">
+    <option value="p2pkh" selected>P2PKH (address)</option>
+    <option value="p2pk">P2PK (public key)</option></select></div>
+  <div class="row" style="justify-content:flex-end">
+   <button class="btn" onclick="stopMining()">Stop Mining</button>
+   <button class="btn primary" onclick="startMining()">Start Mining</button>
+  </div>
+  <fieldset><legend>Generate blocks (generatetoaddress)</legend>
+   <div class="row"><label>Blocks:</label><input type="number" id="m-n" value="1" min="1" max="100" style="flex:0 0 120px">
+   <button class="btn" onclick="generate()">Generate</button></div>
+   <div class="hint">Real proof-of-work at the current difficulty — no shortcut.</div>
+  </fieldset>
+  <p class="warn">Original difficulty 1 needs about 4.29 billion hashes on average; a single
+  CPU thread may take tens of minutes to hours per block, and coinbase rewards mature
+  after 100 blocks. That is the Bitcoin rule itself.</p>
+  <p class="note" id="m-reward" style="max-width:860px"></p>
+ </div>
+</section>
+
+<section id="explorer">
+ <h2>Block Explorer</h2>
+ <div class="form">
+  <div class="row"><label>Search:</label><input type="text" id="e-q" class="mono" placeholder="Block height / block hash / txid / CYC address">
+  <button class="btn primary" onclick="search()">Search</button></div>
+ </div>
+ <pre id="e-out">Recent blocks are listed below; click a height for details.</pre>
+ <div id="e-blocks" style="margin-top:14px"></div>
+ <p><button class="btn" onclick="validateChain()">Verify Chain</button>
+ <span id="e-validate" style="color:#555"></span></p>
+</section>
+
+<section id="peers">
+ <h2>Peers</h2>
+ <p>P2P port <span id="p-port">28333</span>. Run CYC Core on another computer and connect
+ to its LAN address to sync; forks resolve by most cumulative work.</p>
+ <div id="p-list"></div>
+ <div class="form" style="margin-top:14px">
+  <div class="row"><label>Add node:</label><input type="text" id="p-node" class="mono" placeholder="192.168.1.10:28333">
+  <button class="btn primary" onclick="addNode()">Connect</button></div>
+ </div>
+</section>
+
+<section id="console">
+ <h2>Debug window — Console</h2>
+ <p style="color:#555">Welcome to the CYC RPC console. Type <span class="mono">help</span> for commands
+ (getblockcount, getdifficulty, getchaintips, getbalance, getnewaddress,
+ sendtoaddress, generatetoaddress, getmempoolinfo, validatechain…).</p>
+ <pre id="dbg-info"></pre>
+ <h2 style="margin-top:20px">Mempool (ordered by fee rate)</h2>
+ <div id="s-mempool"></div>
+ <pre id="c-out" style="margin-top:20px"></pre>
+ <div class="form"><div class="row"><label style="width:auto">&gt;</label>
+ <input type="text" id="c-cmd" class="mono" placeholder="Enter RPC command">
+ <button class="btn" onclick="consoleCmd()">Execute</button></div></div>
+</section>
+
+<section id="keys">
+ <h2>Private Keys / UTXOs</h2>
+ <p class="warn">Wallet is unencrypted. Private keys live in wallet.dat (mode 600).
+ Never show or send a private key to anyone.</p>
+ <fieldset><legend>Import Private Key (WIF)</legend>
+  <div class="form">
+   <div class="row"><label>WIF:</label><input type="text" id="k-wif" class="mono"></div>
+   <div class="row"><label>Label:</label><input type="text" id="k-wif-label" value="Imported">
+   <button class="btn primary" onclick="importWif()">Import</button></div>
+  </div>
+ </fieldset>
+ <h2>Unspent outputs (UTXOs)</h2>
+ <div id="k-utxos"></div>
+ <p style="margin-top:16px"><button class="btn" onclick="location.href='/api/backup'">Backup Wallet…</button>
+ <span id="k-path" style="color:#666"></span></p>
+</section>
+</main>
+
+<div class="statusbar">
+ <span id="sb-sync">Synchronizing…</span>
+ <div class="right">
+  <span title="Wallet is unencrypted"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" fill="#888"/><path d="M5 7 V5 a3 3 0 0 1 5.6-1.4" fill="none" stroke="#888" stroke-width="1.6"/></svg></span>
+  <span id="sb-peers" title="Active connections to the CYC network"></span>
+  <span id="sb-height" title="Number of blocks"></span>
+ </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const SAT=100000000,$=id=>document.getElementById(id);
+const fmt=s=>(s/SAT).toFixed(8)+' CYC';
+const fmtSigned=s=>(s>=0?'+':'')+(s/SAT).toFixed(8)+' CYC';
+const short=h=>h?h.slice(0,16)+'…':'';
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let STATE=null;
+function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',5000)}
+async function api(path,data){
+  const r=await fetch(path,{method:data?'POST':'GET',headers:{'Content-Type':'application/json'},
+    body:data?JSON.stringify(data):undefined});
+  const j=await r.json();
+  if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+  return j;
+}
+function show(name){
+  document.querySelectorAll('#toolbar button[data-t]').forEach(b=>b.classList.toggle('on',b.dataset.t===name));
+  document.querySelectorAll('main section').forEach(s=>s.classList.toggle('on',s.id===name));
+  document.querySelectorAll('.menu').forEach(m=>m.classList.remove('open'));
+}
+document.querySelectorAll('#toolbar button[data-t]').forEach(b=>b.onclick=()=>show(b.dataset.t));
+document.querySelectorAll('.menubar .menu > button.top').forEach(b=>b.onclick=e=>{
+  const m=b.parentElement,was=m.classList.contains('open');
+  document.querySelectorAll('.menu').forEach(x=>x.classList.remove('open'));
+  if(!was)m.classList.add('open');e.stopPropagation();
+});
+document.addEventListener('click',()=>document.querySelectorAll('.menu').forEach(m=>m.classList.remove('open')));
+function fmtDur(s){if(s==null)return 'no hashrate yet';if(s<120)return Math.round(s)+' seconds (estimate)';
+  if(s<7200)return (s/60).toFixed(1)+' minutes (estimate)';return (s/3600).toFixed(1)+' hours (estimate)'}
+function txIcon(t){
+  if(t.coinbase)return '<svg class="ic" viewBox="0 0 22 22"><path d="M4 18 L14 8 M9 3 Q17 3 20 9 L17 11 Q15 7 11 6 Z" fill="#8a8a8a" stroke="#555"/></svg>';
+  if(t.net_sat>=0)return '<svg class="ic" viewBox="0 0 22 22"><path d="M11 3 v12 M5 10 l6 6 6-6" fill="none" stroke="#1a7f37" stroke-width="2.4"/></svg>';
+  return '<svg class="ic" viewBox="0 0 22 22"><path d="M11 19 V7 M5 12 l6-6 6 6" fill="none" stroke="#c0392b" stroke-width="2.4"/></svg>';
+}
+function txType(t){return t.coinbase?'Mined':(t.net_sat>=0?'Received with':'Sent to')}
+function blockTable(blocks){
+  if(!blocks.length)return '<p style="color:#666">No blocks.</p>';
+  return '<table class="grid"><tr><th>Height</th><th>Hash</th><th>Subsidy</th><th>Fees</th><th>Miner total</th><th>Txs</th><th>Size (bytes)</th><th>Time</th></tr>'+
+   blocks.map(b=>'<tr><td><a href="#" onclick="showBlock(\''+b.hash+'\');return false">#'+b.height+'</a></td>'+
+   '<td class="mono">'+short(b.hash)+'</td><td>'+fmt(b.subsidy_sat)+'</td><td>'+fmt(b.fees_sat)+'</td>'+
+   '<td>'+fmt(b.reward_sat)+'</td><td>'+b.tx_count+'</td><td>'+(b.size||0).toLocaleString()+'</td>'+
+   '<td>'+new Date(b.timestamp*1000).toLocaleString()+'</td></tr>').join('')+'</table>';
+}
+async function refresh(){
+  try{
+    const s=await api('/api/state');STATE=s;
+    $('b-avail').textContent=fmt(s.balance.available_sat);
+    $('b-pend').textContent=fmt(s.balance.pending_sat);
+    $('b-imm').textContent=fmt(s.balance.immature_sat);
+    $('b-total').textContent=fmt(s.balance.total_sat);
+    $('imm-row').style.display=s.balance.immature_sat?'':'none';
+    $('dbg-info').textContent='Block height: '+s.height+'\nDifficulty: '+
+      s.difficulty.toLocaleString(undefined,{maximumFractionDigits:6})+
+      '\nIssued: '+fmt(s.issued_sat)+' of 21,000,000 CYC\nSubsidy: '+fmt(s.subsidy_sat)+
+      '\nNext halving at block: '+s.next_halving_height.toLocaleString()+
+      '\nMempool: '+s.mempool_count+' tx, fees '+fmt(s.mempool_fees_sat)+' to the next miner'+
+      '\nWallet is unencrypted. Back up wallet.dat — whoever holds that file can spend the coins, and there is no mnemonic recovery.';
+    $('recent').innerHTML=s.transactions.length?s.transactions.slice(0,10).map(t=>
+      '<li>'+txIcon(t)+'<span>'+txType(t)+'<br><span class="when">'+
+      new Date(t.timestamp*1000).toLocaleString()+' · '+t.confirmations+' confirmations</span></span>'+
+      '<span class="amt '+(t.net_sat>=0?'pos':'neg')+'">'+fmtSigned(t.net_sat)+'</span></li>').join('')
+      :'<li class="when">No transactions yet.</li>';
+    $('s-balance').textContent='Balance: '+fmt(s.balance.available_sat);
+    $('s-mempool').innerHTML=s.mempool.length?
+      '<table class="grid"><tr><th>Txid</th><th>Fee</th><th>Size</th><th>Fee rate</th></tr>'+
+      s.mempool.map(t=>'<tr><td class="mono">'+short(t.txid)+'</td><td>'+fmt(t.fee_sat)+
+      '</td><td>'+t.size+' bytes</td><td>'+t.fee_rate_sat_byte+' sat/byte</td></tr>').join('')+'</table>'
+      :'<p style="color:#666">Mempool is empty.</p>';
+    $('r-list').innerHTML='<table class="grid"><tr><th>Label</th><th>Address</th><th>Balance</th><th></th></tr>'+
+      s.addresses.map(a=>'<tr><td>'+esc(a.label||'(no label)')+(a.change?' <span style="color:#999">(change)</span>':'')+
+      '</td><td class="mono">'+a.address+'</td><td>'+fmt(a.balance.total_sat)+'</td>'+
+      '<td><button class="smallbtn" onclick="copyText(\''+a.address+'\')">Copy</button>'+
+      '<button class="smallbtn" onclick="setLabel(\''+a.address+'\')">Label…</button>'+
+      '<button class="smallbtn" onclick="revealKey(\''+a.address+'\')">Private Key…</button></td></tr>').join('')+'</table>';
+    $('t-list').innerHTML=s.transactions.length?
+      '<table class="grid"><tr><th>Date</th><th>Type</th><th>Label</th><th>Amount</th></tr>'+
+      s.transactions.map(t=>'<tr><td>'+new Date(t.timestamp*1000).toLocaleString()+'</td><td>'+txType(t)+
+      '</td><td>'+(t.coinbase?'coinbase':'')+'</td><td style="color:'+(t.net_sat>=0?'#1a7f37':'#c0392b')+
+      '">'+fmtSigned(t.net_sat)+'</td></tr>').join('')+'</table>'
+      :'<p style="color:#666">No transactions yet.</p>';
+    $('k-utxos').innerHTML=s.utxos.length?
+      '<table class="grid"><tr><th>Amount</th><th>Address</th><th>Confirmations</th><th>Status</th></tr>'+
+      s.utxos.map(u=>'<tr><td>'+fmt(u.amount_sat)+'</td><td class="mono">'+short(u.address)+
+      '</td><td>'+u.confirmations+'</td><td>'+(u.spent_in_mempool?'spent by mempool tx':
+      (u.mature?'available':'immature (needs 100 confirmations)'))+'</td></tr>').join('')+'</table>'
+      :'<p style="color:#666">No UTXOs yet.</p>';
+    $('k-path').textContent='wallet.dat: '+s.wallet.wallet_path+' · keypool '+s.wallet.keypool_size+' addresses';
+    $('m-state').textContent=s.mining?'Mining':'Stopped';
+    $('m-diff').textContent=s.difficulty.toLocaleString(undefined,{maximumFractionDigits:6});
+    $('m-hashrate').textContent=s.mine_stats.live_hashrate?s.mine_stats.live_hashrate.toLocaleString()+' hashes/sec':'-';
+    $('m-eta').textContent=fmtDur(s.estimated_block_seconds);
+    $('m-blocks').textContent=s.mine_stats.blocks_mined_session+' / '+((s.mine_stats.live_attempts!=null?s.mine_stats.live_attempts:s.mine_stats.attempts)||0).toLocaleString();
+    const mErr=$('m-error');if(s.mine_stats.error){mErr.textContent=s.mine_stats.error;mErr.style.display='block'}else{mErr.style.display='none'}
+    $('m-retarget').textContent=s.blocks_to_retarget.toLocaleString()+' blocks';
+    $('m-target').textContent='nBits '+s.nbits+' · target '+s.target+' · expected hashes per block '+
+      s.expected_hashes.toLocaleString()+' · next retarget at block '+s.next_retarget_height.toLocaleString();
+    $('m-reward').textContent='Next block reward = subsidy '+fmt(s.subsidy_sat)+' + mempool fees '+fmt(s.mempool_fees_sat);
+    const minerSel=$('m-miner'),cur=minerSel.value;
+    minerSel.innerHTML=s.addresses.filter(a=>!a.change).map(a=>
+      '<option value="'+a.address+'">'+esc(a.label||'address')+' '+a.address+'</option>').join('');
+    if(cur)minerSel.value=cur;
+    $('e-blocks').innerHTML=blockTable(s.recent_blocks)+
+      (s.fork_blocks.length?'<h2 style="margin-top:18px">Fork blocks</h2>'+blockTable(s.fork_blocks):'');
+    $('p-port').textContent=s.p2p_port;
+    $('p-list').innerHTML=s.peers.length?
+      '<table class="grid"><tr><th>Address</th><th>Direction</th><th>Peer height</th></tr>'+
+      s.peers.map(p=>'<tr><td class="mono">'+esc(p.addr)+'</td><td>'+esc(p.direction)+
+      '</td><td>'+(p.height==null?'-':p.height)+'</td></tr>').join('')+'</table>'
+      :'<p style="color:#666">No peers connected (single node still mines and transacts).</p>';
+    $('sb-sync').textContent='✓ Up to date. Processed '+s.height.toLocaleString()+' blocks.';
+    $('sb-height').innerHTML='<svg viewBox="0 0 16 16"><path d="M6 10 a3 3 0 0 0 4.2 0 l2-2 a3 3 0 1 0-4.2-4.2 l-1 1" fill="none" stroke="#555" stroke-width="1.6"/><path d="M10 6 a3 3 0 0 0-4.2 0 l-2 2 a3 3 0 1 0 4.2 4.2 l1-1" fill="none" stroke="#555" stroke-width="1.6"/></svg> '+s.height.toLocaleString();
+    $('sb-peers').innerHTML='<svg viewBox="0 0 16 16"><rect x="1" y="10" width="2.6" height="4" fill="'+(s.peers.length>0?'#1a7f37':'#bbb')+'"/><rect x="5" y="7" width="2.6" height="7" fill="'+(s.peers.length>1?'#1a7f37':'#bbb')+'"/><rect x="9" y="4" width="2.6" height="10" fill="'+(s.peers.length>3?'#1a7f37':'#bbb')+'"/><rect x="13" y="1" width="2.6" height="13" fill="'+(s.peers.length>6?'#1a7f37':'#bbb')+'"/></svg> '+s.peers.length;
+  }catch(e){
+    $('sb-sync').textContent='⚠ Cannot reach the node: '+e.message;
+  }
+}
+function copyText(t){if(navigator.clipboard)navigator.clipboard.writeText(t);toast('Address copied')}
+async function newAddress(){try{const r=await api('/api/newaddress',{label:$('r-label').value});
+  $('r-label').value='';toast('New receiving address: '+r.address);refresh()}catch(e){toast('Error: '+e.message)}}
+async function importWif(){try{const r=await api('/api/importwif',{wif:$('k-wif').value.trim(),label:$('k-wif-label').value});
+  $('k-wif').value='';toast('Imported: '+r.address);refresh()}catch(e){toast('Import failed: '+e.message)}}
+async function revealKey(address){
+  if(!confirm('A private key controls all its coins. Show it only on your own computer — never screenshot or send it to anyone. Continue?'))return;
+  try{const r=await api('/api/dumpwif',{address:address,confirm:true});prompt('WIF private key (keep secret):',r.wif)}
+  catch(e){toast('Error: '+e.message)}
+}
+function tierChange(){const v=$('s-tier').value;if(v!=='custom')$('s-rate').value=v;estimate()}
+async function estimate(){
+  const to=$('s-to').value.trim(),amount=parseFloat($('s-amount').value),rate=parseFloat($('s-rate').value);
+  if(!to||!amount||!rate)return;
+  try{const e=await api('/api/estimate',{to:to,amount:amount,fee_rate:rate});
+    $('s-estimate').textContent='Estimated: '+e.inputs+' input(s) / '+e.outputs+' output(s) · size '+e.size+
+      ' bytes · fee rate '+e.fee_rate_sat_byte+' sat/byte · fee '+e.fee_sat+' sat ('+e.fee_cyc+' CYC) · change '+
+      e.change_sat+' sat'+(e.dust_merged_sat?' · dust change '+e.dust_merged_sat+' sat merged into fee':'');
+  }catch(err){$('s-estimate').textContent='Estimate failed: '+err.message}
+}
+['s-to','s-amount','s-rate'].forEach(id=>$(id).addEventListener('input',estimate));
+function clearSend(){$('s-to').value='';$('s-label').value='';$('s-amount').value='';
+  $('s-estimate').textContent='Fee = fee rate × transaction size. Fees are paid to the miner.'}
+async function sendTx(){
+  const to=$('s-to').value.trim(),amount=parseFloat($('s-amount').value);
+  if(!to||!amount){toast('Enter a pay-to address and an amount.');return}
+  if(!confirm('Confirm send\n\n'+amount+' CYC to '+to+'\nFee rate '+$('s-rate').value+' sat/byte'))return;
+  try{
+    const r=await api('/api/send',{to:to,amount:amount,fee_rate:parseFloat($('s-rate').value)});
+    if($('s-label').value.trim()){try{await api('/api/setlabel',{address:to,label:$('s-label').value.trim()})}catch(e){}}
+    toast('Transaction broadcast: '+short(r.txid)+' · fee '+r.fee_sat+' sat');
+    clearSend();refresh();
+  }catch(e){toast('Send failed: '+e.message)}
+}
+async function startMining(){try{await api('/api/startmining',{miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value});toast('Mining started');refresh()}catch(e){toast('Error: '+e.message)}}
+async function stopMining(){try{await api('/api/stopmining',{});toast('Mining stopped');refresh()}catch(e){toast('Error: '+e.message)}}
+async function generate(){try{toast('Mining at full difficulty — this can take a long time…');
+  const r=await api('/api/generate',{n:+$('m-n').value,miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value});
+  toast('Mined to height '+r.height);refresh()}catch(e){toast('Error: '+e.message)}}
+async function search(){try{const r=await api('/api/search?q='+encodeURIComponent($('e-q').value.trim()));
+  $('e-out').textContent=JSON.stringify(r,null,2)}catch(e){$('e-out').textContent='Error: '+e.message}}
+async function showBlock(h){show('explorer');try{const r=await api('/api/block?key='+h);
+  $('e-out').textContent=JSON.stringify(r,null,2)}catch(e){toast('Error: '+e.message)}}
+async function validateChain(){show('explorer');try{const r=await api('/api/validatechain',{});
+  $('e-validate').textContent=JSON.stringify(r)}catch(e){$('e-validate').textContent='Error: '+e.message}}
+async function setLabel(address){const label=prompt('Label:', '');if(label==null)return;
+  try{await api('/api/setlabel',{address:address,label:label});refresh()}catch(e){toast('Error: '+e.message)}}
+async function addNode(){try{await api('/api/addnode',{node:$('p-node').value.trim()});
+  toast('Connecting and syncing…');setTimeout(refresh,1500)}catch(e){toast('Connect failed: '+e.message)}}
+async function consoleCmd(){
+  const parts=$('c-cmd').value.trim().split(/\s+/).filter(Boolean);
+  if(!parts.length)return;
+  const params=parts.slice(1).map(p=>p==='true'?true:p==='false'?false:isNaN(Number(p))?p:Number(p));
+  try{const r=await api('/api/console',{method:parts[0],params:params});
+    $('c-out').textContent='> '+$('c-cmd').value+'\n'+JSON.stringify(r.result,null,2);refresh();
+  }catch(e){$('c-out').textContent='Error: '+e.message}
+}
+$('c-cmd').addEventListener('keydown',e=>{if(e.key==='Enter')consoleCmd()});
+function aboutBox(){alert('Cyber Yield Coin Core 1.0.0\n\nA faithful replica of Satoshi Nakamoto\'s original design:\n21,000,000 supply, 50 CYC subsidy halving every 210,000 blocks,\ndouble SHA-256 proof of work, difficulty 1 start, 10-minute blocks,\n2016-block retarget, 100-block coinbase maturity, fees to the miner.')}
+async function quitNode(){
+  if(!confirm('Exit CYC Core? The node will stop and save all data.'))return;
+  try{await api('/api/console',{method:'stop',params:[]})}catch(e){}
+  document.body.innerHTML='<p style="padding:40px;font-family:sans-serif">CYC Core has shut down. You can close this tab.</p>';
+}
+refresh();setInterval(refresh,2500);
+</script></body></html>

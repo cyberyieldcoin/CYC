@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""cyc-tx：CYC 交易工具（相当于 bitcoin-tx）。创建/解码原始交易，不接触私钥。"""
+import argparse, json, os, sys
+VERSION = '1.0.0'
+_here = os.path.dirname(os.path.abspath(__file__))
+for _cand in (_here, os.path.join(_here, '..', 'lib', 'cyc'),
+              os.path.join(_here, '..', 'CYC-Qt.app', 'Contents', 'MacOS')):
+    if os.path.exists(os.path.join(_cand, 'cycd.py')):
+        sys.path.insert(0, _cand); break
+from cycd import deserialize_tx, serialize_tx, address_to_script, validate_address
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='cyc-tx',
+        description=f'Cyber Yield Coin (CYC) Core {VERSION} 交易工具（相当于 bitcoin-tx）',
+        epilog='示例：cyc-tx -json <交易hex>；cyc-tx -create in=<txid>:0 out=<地址>:1.5')
+    ap.add_argument('-version', '--version', action='version',
+                    version=f'CYC Core version {VERSION}')
+    ap.add_argument('-create', '--create', action='store_true', help='创建未签名交易并输出 hex')
+    ap.add_argument('-json', '--json', action='store_true', help='以 JSON 解码交易')
+    ap.add_argument('args', nargs='*', help='交易 hex，或 -create 的 in=txid:vout / out=地址:金额')
+    args = ap.parse_args(argv)
+    if args.create:
+        inputs, outputs = [], []
+        for item in args.args:
+            if item.startswith('in='):
+                txid, vout = item[3:].rsplit(':', 1)
+                inputs.append({'txid': txid, 'vout': int(vout), 'sequence': 0xffffffff, 'script_sig': ''})
+            elif item.startswith('out='):
+                addr, amount = item[4:].rsplit(':', 1)
+                if not validate_address(addr):
+                    print('错误：输出地址无效 ' + addr, file=sys.stderr); return 1
+                outputs.append({'address': addr,
+                                'amount_sat': int(round(float(amount) * 100_000_000)),
+                                'script_pubkey': address_to_script(addr).hex(),
+                                'type': 'p2pkh'})
+            else:
+                print('错误：未知参数 ' + item, file=sys.stderr); return 1
+        if not inputs or not outputs:
+            print('错误：-create 至少需要一个 in= 和一个 out=', file=sys.stderr); return 1
+        tx = {'version': 1, 'locktime': 0, 'inputs': inputs, 'outputs': outputs,
+              'fee_sat': 0, 'coinbase': False}
+        print(serialize_tx(tx).hex())
+        return 0
+    if not args.args:
+        ap.print_help()
+        return 1
+    try:
+        raw = bytes.fromhex(args.args[0].strip())
+        tx = deserialize_tx(raw)
+    except Exception as e:
+        print('错误：交易解码失败：' + str(e), file=sys.stderr)
+        return 1
+    info = {'txid': tx['txid'], 'version': tx['version'],
+            'locktime': tx['locktime'], 'size': len(raw),
+            'vin': [{'txid': i.get('txid'), 'vout': i.get('vout'),
+                     'sequence': i.get('sequence'),
+                     'script_sig': i.get('script_sig')}
+                    if i.get('coinbase') is None
+                    else {'coinbase': i.get('script_sig'),
+                          'sequence': i.get('sequence')} for i in tx['inputs']],
+            'vout': [{'value_sat': o['amount_sat'], 'value_cyc': o['amount_sat']/1e8,
+                      'address': o['address'], 'type': o['type'],
+                      'script_pubkey': o['script_pubkey']} for o in tx['outputs']]}
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+    else:
+        print(f"txid={info['txid']}")
+        print(f"size={info['size']} inputs={len(info['vin'])} outputs={len(info['vout'])}")
+        for o in info['vout']:
+            print(f"  out {o['value_cyc']} CYC -> {o['address'] or o['type']}")
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

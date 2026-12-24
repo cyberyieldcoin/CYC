@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""cycd：CYC Core 守护进程（相当于 bitcoind）。"""
+import os, sys
+_here = os.path.dirname(os.path.abspath(__file__))
+for _cand in (_here, os.path.join(_here, '..', 'lib', 'cyc'),
+              os.path.join(_here, '..', 'CYC-Qt.app', 'Contents', 'MacOS')):
+    if os.path.exists(os.path.join(_cand, 'cycd.py')):
+        sys.path.insert(0, _cand); break
+import cycd
+if __name__ == '__main__':
+    sys.exit(cycd.main())
