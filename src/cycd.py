@@ -42,6 +42,12 @@ MAX_TX_SIZE = 1_000_000
 FEE_RATE_TIERS = {"slow": 1, "standard": 5, "fast": 20}   # sat/字节
 MIN_RELAY_FEE_RATE = 1
 KEYPOOL_SIZE = 100
+# 种子节点（相当于比特币 DNS seed）：启动自动连接、断开退避重连；
+# 种子只同步区块，不持有任何钱包私钥。-dnsseed=0 可关闭。
+SEED_NODES = ['43.136.33.228:28333']
+MAX_OUTBOUND_PEERS = 8      # 出站连接上限，防连接爆炸
+MAX_KNOWN_PEERS = 200       # peers.dat 地址簿上限
+MAX_ADDR_PER_MSG = 100      # 单条 addr 消息最多携带地址数
 
 # ---------- 挖矿内循环（只优化算力，不改任何共识规则） ----------
 # 区块头仍是 _block_hash 的 JSON 序列化，字段与顺序一字不改；
@@ -357,7 +363,14 @@ def validate_any_address(address):
 # ---------------- 节点 ----------------
 class Node:
     def __init__(self, datadir, rpcport=28332, p2pport=28333, lan=False, wallet_name='default',
-                 txindex=False, _test_pow_limit_target=None, _test_max_block_size=None):
+                 txindex=False, seed_nodes=None,
+                 _test_pow_limit_target=None, _test_max_block_size=None):
+        # seed_nodes=None 用内置种子；传 [] 关闭自动连接（测试/隔离节点）
+        self.seed_nodes = list(SEED_NODES) if seed_nodes is None else list(seed_nodes)
+        self._connect_stop = threading.Event()
+        self._connect_thread = None
+        self._dialing = set()          # 正在拨号的地址，防重复连接
+        self._peer_backoff = {}        # hostport -> (下次可拨时间, 连续失败次数)
         self.datadir = os.path.expanduser(datadir)
         self.rpcport, self.p2pport, self.lan = rpcport, p2pport, lan
         self.wallet_name = wallet_name or 'default'
@@ -389,6 +402,11 @@ class Node:
         self.mempool = [tx for tx in self.mempool if self._mempool_tx_still_valid(tx)]
         self._save_mempool()
         self.known_peers = self._load_json_file(self._path('peers.dat'), [])
+        if not isinstance(self.known_peers, list):
+            self.known_peers = []
+        self.known_peers = [p for p in self.known_peers
+                            if isinstance(p, str) and self._valid_hostport(p)]
+        self.known_peers = self.known_peers[:MAX_KNOWN_PEERS]
         self.banlist = self._load_json_file(self._path('banlist.json'), [])
         self.cookie_token = secrets.token_hex(24)
         with open(self._path('.cookie'), 'w') as f:
@@ -1681,6 +1699,89 @@ class Node:
         self.p2p_sock.bind(('0.0.0.0', self.p2pport))
         self.p2p_sock.listen(16)
         threading.Thread(target=self._p2p_accept_loop, daemon=True).start()
+        # 种子/已知节点自动连接管理器（后台退避重试，不阻塞启动）
+        if self._connect_thread is None:
+            self._connect_stop.clear()
+            self._connect_thread = threading.Thread(
+                target=self._connect_loop, daemon=True)
+            self._connect_thread.start()
+
+    # ---------- 地址簿 / 自动连接 ----------
+    @staticmethod
+    def _valid_hostport(hostport):
+        if not isinstance(hostport, str) or ':' not in hostport:
+            return False
+        host, _, port = hostport.rpartition(':')
+        if not host or len(host) > 255 or any(c.isspace() for c in host):
+            return False
+        try:
+            return 1 <= int(port) <= 65535
+        except ValueError:
+            return False
+
+    def _remember_peer(self, hostport):
+        """把可达/学到的节点地址存入 peers.dat（去重、封顶）。"""
+        if not self._valid_hostport(hostport):
+            return False
+        host = hostport.rpartition(':')[0]
+        if self._is_banned(host):
+            return False
+        with self.lock:
+            if hostport in self.known_peers:
+                return False
+            self.known_peers.append(hostport)
+            del self.known_peers[:-MAX_KNOWN_PEERS]
+            self._save_json_file(self._path('peers.dat'), self.known_peers)
+        return True
+
+    def _outbound_addrs(self):
+        return {p['addr'] for p in list(self.peers)
+                if p.get('direction') == 'outbound'}
+
+    def _connect_loop(self):
+        """保持与种子/已知节点的连接：断开或连不上都退避重试。
+
+        退避 5s 起步、每次翻倍、上限 300s，种子不可达时节点照常运行。
+        出站连接总数封顶 MAX_OUTBOUND_PEERS。
+        """
+        while not self._connect_stop.is_set():
+            try:
+                outbound = self._outbound_addrs()
+                candidates = []
+                for hp in list(self.seed_nodes) + list(self.known_peers):
+                    if hp not in candidates:
+                        candidates.append(hp)
+                now = time.time()
+                for hp in candidates:
+                    if self._connect_stop.is_set():
+                        break
+                    if len(self._outbound_addrs()) >= MAX_OUTBOUND_PEERS:
+                        break
+                    if hp in outbound or hp in self._dialing:
+                        continue
+                    if hp == f'127.0.0.1:{self.p2pport}':
+                        continue  # 不连自己
+                    retry_at, _fails = self._peer_backoff.get(hp, (0, 0))
+                    if now < retry_at:
+                        continue
+                    self._dialing.add(hp)
+                    threading.Thread(target=self._dial, args=(hp,),
+                                     daemon=True).start()
+            except Exception as e:
+                self.log(f'自动连接管理器异常（已忽略）: {type(e).__name__}')
+            self._connect_stop.wait(2)
+
+    def _dial(self, hostport):
+        try:
+            self.add_node(hostport)
+            self._peer_backoff.pop(hostport, None)
+        except Exception:
+            _at, fails = self._peer_backoff.get(hostport, (0, 0))
+            fails += 1
+            delay = min(300, 5 * (2 ** min(fails - 1, 6)))
+            self._peer_backoff[hostport] = (time.time() + delay, fails)
+        finally:
+            self._dialing.discard(hostport)
 
     def _is_banned(self, host):
         return any(b.get('address') == host for b in self.banlist)
@@ -1732,9 +1833,7 @@ class Node:
             raise CycError('该地址已被封禁（banlist）')
         conn = socket.create_connection((host, int(port)), timeout=8)
         peer = self._register_peer(conn, hostport, 'outbound')
-        if hostport not in self.known_peers:
-            self.known_peers.append(hostport)
-            self._save_json_file(self._path('peers.dat'), self.known_peers)
+        self._remember_peer(hostport)
         self._send_version(peer)
         threading.Thread(target=self._peer_reader, args=(peer,), daemon=True).start()
         return {'connected': hostport}
@@ -1769,6 +1868,9 @@ class Node:
                 peer['sock'].close()
             except Exception:
                 pass
+            if peer.get('direction') == 'outbound':
+                # 断开后等 5 秒再由连接管理器重连，避免狂打
+                self._peer_backoff[peer['addr']] = (time.time() + 5, 1)
 
     def _locator(self):
         hashes, step, height = [], 1, self.height
@@ -1785,9 +1887,19 @@ class Node:
         if cmd == 'version':
             peer['height'] = msg.get('height')
             peer['chainwork'] = msg.get('chainwork')
+            # 握手带监听端口：记下对方可回连地址，存入地址簿
+            try:
+                listen_port = int(msg.get('port') or 0)
+            except (TypeError, ValueError):
+                listen_port = 0
+            if 1 <= listen_port <= 65535:
+                peer_host = peer['addr'].rpartition(':')[0]
+                peer['listen_addr'] = f'{peer_host}:{listen_port}'
+                self._remember_peer(peer['listen_addr'])
             self._send(peer, {'command': 'verack', 'height': self.height,
                               'besthash': self.tip['hash'],
                               'chainwork': format(self.tip.get('chainwork', 0), 'x')})
+            self._send(peer, {'command': 'getaddr'})
             if msg.get('besthash') != self.tip['hash']:
                 # 链尖不同（对方更高或分叉）：用 locator 请求分叉段
                 self._send(peer, {'command': 'getblocks', 'locator': self._locator(),
@@ -1847,6 +1959,25 @@ class Node:
                                 'hash': msg['tx']['txid']}, exclude=peer)
             except Exception:
                 pass
+        elif cmd == 'getaddr':
+            # 回种子 + 地址簿 + 当前已连节点的监听地址（封顶，防刷爆）
+            addrs = []
+            sources = list(self.seed_nodes) + list(self.known_peers) + \
+                [p.get('listen_addr') for p in list(self.peers)]
+            for hp in sources:
+                if hp and hp not in addrs and self._valid_hostport(hp):
+                    addrs.append(hp)
+                if len(addrs) >= MAX_ADDR_PER_MSG:
+                    break
+            self._send(peer, {'command': 'addr', 'addrs': addrs})
+        elif cmd == 'addr':
+            # 学到地址存入 peers.dat，连接管理器按上限自动拨号
+            learned = msg.get('addrs')
+            if isinstance(learned, list):
+                for hp in learned[:MAX_ADDR_PER_MSG]:
+                    if isinstance(hp, str) \
+                            and hp != f'127.0.0.1:{self.p2pport}':
+                        self._remember_peer(hp)
         elif cmd == 'ping':
             self._send(peer, {'command': 'pong', 'height': self.height})
         elif cmd == 'synced':
@@ -2369,6 +2500,10 @@ wallet=default
 # lan=1
 # 连接指定节点（可多行，相当于 -addnode）
 # addnode=192.168.1.10:28333
+# 种子节点自动连接（默认开；设 0 关闭，相当于 -dnsseed=0）
+# dnsseed=0
+# 追加种子节点（可多行）
+# seednode=43.136.33.228:28333
 """
 
 def parse_conf(path):
@@ -2381,8 +2516,8 @@ def parse_conf(path):
                     continue
                 key, value = line.split('=', 1)
                 key, value = key.strip().lower(), value.strip()
-                if key == 'addnode':
-                    conf.setdefault('addnode', []).append(value)
+                if key in ('addnode', 'seednode'):
+                    conf.setdefault(key, []).append(value)
                 else:
                     conf[key] = value
     return conf
@@ -2407,6 +2542,10 @@ def main(argv=None):
     ap.add_argument('-txindex', '--txindex', action='store_true', help='维护交易索引')
     ap.add_argument('-addnode', '--addnode', action='append', default=[],
                     help='连接节点 IP:端口，可多次')
+    ap.add_argument('-dnsseed', '--dnsseed', type=int, default=None,
+                    help='种子节点自动连接（默认1开，0关）')
+    ap.add_argument('-seednode', '--seednode', action='append', default=[],
+                    help='追加种子节点 IP:端口，可多次')
     ap.add_argument('-wallet', '--wallet', default=None, help='钱包名（默认 default）')
     ap.add_argument('-lan', '--lan', action='store_true',
                     help='允许同 WiFi 访问 UI（私钥操作仍仅本机）')
@@ -2432,8 +2571,12 @@ def main(argv=None):
         logf = open(os.path.join(datadir, 'debug.log'), 'a')
         os.dup2(logf.fileno(), sys.stdout.fileno())
         os.dup2(logf.fileno(), sys.stderr.fileno())
+    dnsseed = args.dnsseed if args.dnsseed is not None \
+        else (0 if conf.get('dnsseed') == '0' else 1)
+    seed_nodes = (list(SEED_NODES) + list(conf.get('seednode', []))
+                  + list(args.seednode or [])) if dnsseed else []
     node = Node(datadir, rpcport=rpcport, p2pport=p2pport, lan=lan,
-                wallet_name=wallet, txindex=txindex)
+                wallet_name=wallet, txindex=txindex, seed_nodes=seed_nodes)
     node.start_p2p()
     bind = '0.0.0.0' if lan else '127.0.0.1'
     httpd = ThreadingHTTPServer((bind, rpcport), make_handler(node))

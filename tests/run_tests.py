@@ -30,6 +30,7 @@ def make_node(name, rpcport, p2pport, **kw):
     datadir = f'/tmp/cyc-test-{name}'
     shutil.rmtree(datadir, ignore_errors=True)
     kw.setdefault('_test_pow_limit_target', EASY)
+    kw.setdefault('seed_nodes', [])  # 测试不连真实种子，种子测试显式注入
     return cycd.Node(datadir, rpcport=rpcport, p2pport=p2pport, **kw), datadir
 
 def mine_template(node, template):
@@ -166,6 +167,7 @@ def main():
     wallet_tests(node, main_addr, recv)
     fork_tests()
     network_persistence_tests()
+    seed_tests()
     ui_rpc_tests()
     return node
 
@@ -433,7 +435,8 @@ def network_persistence_tests():
     datadir = '/tmp/cyc-test-subprocess'; shutil.rmtree(datadir, ignore_errors=True)
     def start_proc():
         return subprocess.Popen([sys.executable, os.path.join(SRC, 'cycd-bin'),
-            '-datadir', datadir, '-rpcport', '40032', '-port', '40033'],
+            '-datadir', datadir, '-rpcport', '40032', '-port', '40033',
+            '-dnsseed=0'],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     def cli(*cmd):
         return subprocess.run([sys.executable, os.path.join(SRC, 'cyc-cli'),
@@ -490,6 +493,78 @@ def network_persistence_tests():
     finally:
         if proc.poll() is None:
             proc.kill()
+
+def seed_tests():
+    # 内置种子常量正确
+    check('内置种子地址', '种子节点',
+          cycd.SEED_NODES == ['43.136.33.228:28333'], str(cycd.SEED_NODES))
+    # 模拟种子：已有 3 块；空数据节点只靠种子自动连接同步
+    seed, _ = make_node('seed', 40332, 40333)
+    seed_addr = seed.state()['addresses'][0]['address']
+    seed.generate_to_address(3, seed_addr)
+    seed.start_p2p()
+    fresh, fresh_dir = make_node('seed-fresh', 40432, 40433,
+                                 seed_nodes=['127.0.0.1:40333'])
+    check('空节点起步高度0', '种子节点', fresh.height == 0)
+    fresh.start_p2p()  # 不手动 addnode，全靠种子自动连接
+    for _ in range(60):
+        if fresh.height == 3 and fresh.tip['hash'] == seed.tip['hash']:
+            break
+        time.sleep(0.25)
+    check('种子自动连接并同步区块', '种子节点',
+          fresh.height == 3 and fresh.tip['hash'] == seed.tip['hash'],
+          f"fresh#{fresh.height} peers={fresh.peer_info()}")
+    check('种子地址持久化peers.dat', '种子节点',
+          '127.0.0.1:40333' in fresh.known_peers
+          and '127.0.0.1:40333' in json.load(
+              open(os.path.join(fresh_dir, 'peers.dat'))))
+    # 地址交换：第三方节点连种子后，新节点经 getaddr/addr 学到它并自动连接
+    third, _ = make_node('seed-third', 40532, 40533,
+                         seed_nodes=['127.0.0.1:40333'])
+    third.start_p2p()
+    for _ in range(60):
+        if '127.0.0.1:40533' in fresh.known_peers:
+            break
+        time.sleep(0.25)
+    # fresh 已连种子时学不到后来者，断开重连后经 addr 学到 third
+    if '127.0.0.1:40533' not in fresh.known_peers:
+        for peer in list(fresh.peers):
+            try: peer['sock'].close()
+            except Exception: pass
+        for _ in range(80):
+            if '127.0.0.1:40533' in fresh.known_peers:
+                break
+            time.sleep(0.25)
+    check('addr交换学到第三方地址', '地址交换',
+          '127.0.0.1:40533' in fresh.known_peers,
+          f"known={fresh.known_peers}")
+    for _ in range(60):
+        if '127.0.0.1:40533' in fresh._outbound_addrs():
+            break
+        time.sleep(0.25)
+    check('学到地址后自动连接', '地址交换',
+          '127.0.0.1:40533' in fresh._outbound_addrs(),
+          f"outbound={fresh._outbound_addrs()}")
+    check('出站连接不超上限', '地址交换',
+          len(fresh._outbound_addrs()) <= cycd.MAX_OUTBOUND_PEERS)
+    for node in (seed, fresh, third):
+        node._connect_stop.set()
+        for peer in list(node.peers):
+            try: peer['sock'].close()
+            except Exception: pass
+    # 种子不可达：节点正常运行、后台退避重试、不崩
+    lone, _ = make_node('seed-lone', 40632, 40633,
+                        seed_nodes=['127.0.0.1:40999'])
+    lone.start_p2p()
+    time.sleep(3)
+    backoff = lone._peer_backoff.get('127.0.0.1:40999')
+    check('种子不可达节点不崩', '种子节点',
+          lone.state()['height'] == 0 and lone.height == 0)
+    check('种子不可达后台退避重试', '种子节点',
+          backoff is not None and backoff[1] >= 1
+          and backoff[0] > time.time() - 1,
+          f'backoff={backoff}')
+    lone._connect_stop.set()
 
 def ui_rpc_tests():
     from http.server import ThreadingHTTPServer

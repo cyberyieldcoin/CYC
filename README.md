@@ -11,8 +11,8 @@ Whitepaper: [doc/whitepaper.md](doc/whitepaper.md)
 
 ## Download (macOS, Apple Silicon)
 
-Release package: `CYC-Core-1.0.0-arm64-apple-darwin.zip` (613,928 bytes,
-SHA-256 `cb24a9464e739f1a8c04fe5635bcc7f3808c1c848916b857f7cbd71d9d4a7dad`).
+Release package: `CYC-Core-1.0.0-arm64-apple-darwin.zip` (618,221 bytes,
+SHA-256 `9c5f72f2002d2226a60be8e64765b76e274a06b080cb24407ccc41b2423a4393`).
 
 It is stored in this repository base64-encoded at
 [releases/CYC-Core-1.0.0-arm64-apple-darwin.zip.b64](releases/CYC-Core-1.0.0-arm64-apple-darwin.zip.b64).
@@ -47,12 +47,15 @@ minutes. Coinbase rewards mature after 100 blocks before they can be spent.
 
 ## Connect to another node
 
-There are no seed nodes. To join someone else's chain, connect to their node
-from **Tools → Peers** with `addnode <host>:28333`, or start the daemon with
-`-addnode=<host>:28333`. The P2P port is **28333** (RPC is 28332, local only).
-On the same Wi-Fi, use the other machine's LAN address; over the internet the
-host must forward port 28333. Everyone must run the same genesis block, which
-is built in.
+A seed node is built in: on startup the node automatically connects to the
+seed at `43.136.33.228:28333`, syncs the chain, learns other peers through
+address exchange (`getaddr`/`addr`), and reconnects with backoff if the
+connection drops. Just open CYC-Qt and you are on the same chain as everyone
+else. Manual connection still works from **Tools → Peers** with
+`addnode <host>:28333`, or `-addnode=<host>:28333` on the daemon. Use
+`-dnsseed=0` to disable seed auto-connect, and `-seednode=<host>:28333` to
+add extra seeds. The P2P port is **28333** (RPC is 28332, local only).
+Everyone runs the same built-in genesis block.
 
 ## Build from source
 
