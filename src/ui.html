@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cyber Yield Coin Core - Wallet</title>
+<title>CYC Core - Wallet</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:-apple-system,"Helvetica Neue",Arial,sans-serif;background:#f0f0f0;color:#222;font-size:14px}
@@ -167,11 +167,21 @@ a{color:#1a5fb4}
    <tr><td>Hashrate (measured):</td><td class="amt" id="m-hashrate">-</td></tr>
    <tr><td>Expected time per block:</td><td class="amt" id="m-eta">-</td></tr>
    <tr><td>Blocks mined (session) / hashes tried:</td><td class="amt" id="m-blocks">-</td></tr>
+   <tr><td>Device:</td><td class="amt" id="m-device-state">CPU</td></tr>
+   <tr><td>GPU hashes tried:</td><td class="amt" id="m-gpu-hashes">0</td></tr>
    <tr><td>Blocks until retarget:</td><td class="amt" id="m-retarget">-</td></tr>
   </table>
   <p class="note" id="m-error" style="max-width:860px;color:#b00020;display:none"></p>
   <p class="note" id="m-target" style="max-width:860px"></p>
   <div class="row"><label>Miner address:</label><select id="m-miner"></select></div>
+  <div class="row"><label>Device:</label>
+   <select id="m-device" style="flex:0 0 160px">
+    <option value="cpu" selected>CPU</option>
+    <option value="gpu">GPU</option>
+    <option value="cpu+gpu">CPU+GPU</option></select>
+   <label style="width:auto">GPU:</label>
+   <select id="m-gpu"><option value="0">Detecting GPU…</option></select></div>
+  <div class="hint" id="m-gpu-note">Detecting GPU…</div>
   <div class="row"><label>Threads:</label>
    <select id="m-threads" style="flex:0 0 120px"><option>1</option><option>2</option><option>4</option><option>8</option></select>
    <label style="width:auto">Coinbase output:</label>
@@ -179,13 +189,13 @@ a{color:#1a5fb4}
     <option value="p2pkh" selected>P2PKH (address)</option>
     <option value="p2pk">P2PK (public key)</option></select></div>
   <div class="row" style="justify-content:flex-end">
-   <button class="btn" onclick="stopMining()">Stop Mining</button>
-   <button class="btn primary" onclick="startMining()">Start Mining</button>
+   <button class="btn" id="m-stop" onclick="stopMining()">Stop Mining</button>
+   <button class="btn primary" id="m-start" onclick="startMining()">Start Mining</button>
   </div>
   <fieldset><legend>Generate blocks (generatetoaddress)</legend>
    <div class="row"><label>Blocks:</label><input type="number" id="m-n" value="1" min="1" max="100" style="flex:0 0 120px">
-   <button class="btn" onclick="generate()">Generate</button></div>
-   <div class="hint">Real proof-of-work at the current difficulty — no shortcut.</div>
+   <button class="btn" id="m-generate" onclick="generate()">Generate</button></div>
+   <div class="hint" id="m-mode-note">Real proof-of-work at the current difficulty — no shortcut.</div>
   </fieldset>
   <p class="warn">Original difficulty 1 needs about 4.29 billion hashes on average; a single
   CPU thread may take tens of minutes to hours per block, and coinbase rewards mature
@@ -208,11 +218,11 @@ a{color:#1a5fb4}
 
 <section id="peers">
  <h2>Peers</h2>
- <p>P2P port <span id="p-port">28333</span>. Run CYC Core on another computer and connect
- to its LAN address to sync; forks resolve by most cumulative work.</p>
+ <p>Run CYC Core on another computer and connect to it to sync;
+ forks resolve by most cumulative work.</p>
  <div id="p-list"></div>
  <div class="form" style="margin-top:14px">
-  <div class="row"><label>Add node:</label><input type="text" id="p-node" class="mono" placeholder="192.168.1.10:28333">
+  <div class="row"><label>Add node:</label><input type="text" id="p-node" class="mono" placeholder="Enter a node address">
   <button class="btn primary" onclick="addNode()">Connect</button></div>
  </div>
 </section>
@@ -302,9 +312,56 @@ function blockTable(blocks){
    '<td>'+fmt(b.reward_sat)+'</td><td>'+b.tx_count+'</td><td>'+(b.size||0).toLocaleString()+'</td>'+
    '<td>'+new Date(b.timestamp*1000).toLocaleString()+'</td></tr>').join('')+'</table>';
 }
+let threadOptionsKey='';
+function updateThreadOptions(cpuCount){
+  const sel=$('m-threads');if(!sel)return;
+  const n=parseInt(cpuCount,10);
+  const values=(Number.isFinite(n)&&n>=1)?Array.from({length:n},(_,i)=>i+1):[1,2,4,8];
+  const key=values.join(',');
+  if(key===threadOptionsKey&&sel.options.length===values.length)return;
+  const cur=sel.value;
+  sel.innerHTML=values.map(v=>'<option value="'+v+'">'+v+'</option>').join('');
+  sel.value=values.includes(+cur)?cur:'1';
+  threadOptionsKey=key;
+}
+let gpuOptionsKey='';
+function updateGpuOptions(gpu){
+  const sel=$('m-gpu'),dev=$('m-device'),note=$('m-gpu-note');
+  if(!sel||!dev||!note)return;
+  gpu=gpu||{available:false,devices:[],reason:'Detecting GPU…',detecting:true};
+  const devices=gpu.devices||[];
+  const key=JSON.stringify([gpu.available,!!gpu.detecting,gpu.reason||'',
+    devices.map(d=>[d.index,d.name])]);
+  if(key!==gpuOptionsKey){
+    gpuOptionsKey=key;
+    const cur=sel.value;
+    if(devices.length){
+      sel.innerHTML=devices.map(d=>'<option value="'+d.index+'">'+
+        esc(d.name)+'</option>').join('');
+      sel.disabled=false;
+      if(devices.some(d=>String(d.index)===cur))sel.value=cur;
+    }else{
+      sel.innerHTML='<option value="0">'+
+        (gpu.detecting?'Detecting GPU…':'No GPU available')+'</option>';
+      sel.disabled=true;
+    }
+    // 无显卡/驱动不支持：GPU 选项禁用并明说原因，不假装可用；
+    // 若已选中 GPU 再变不可用，保留选择，点 Start 由节点明确报错。
+    const gpuUsable=!!gpu.available||!!gpu.detecting;
+    [...dev.options].forEach(o=>{if(o.value!=='cpu')o.disabled=!gpuUsable});
+    note.textContent=gpu.available?
+      'GPU mining uses the selected graphics device ('+
+        (gpu.backend==='metal'?'Metal':'OpenCL')+
+        '). Threads apply to the CPU part. Hashes counted are real GPU attempts.'+
+        (gpu.backend==='metal'?' First GPU start may compile the Metal helper.':'')
+      :(gpu.reason||'GPU mining unavailable on this computer.');
+    note.style.color=gpu.available?'':'#b00020';
+  }
+}
 async function refresh(){
   try{
     const s=await api('/api/state');STATE=s;
+    document.title='CYC Core - '+((s.wallet&&s.wallet.name)?s.wallet.name:'Wallet');
     $('b-avail').textContent=fmt(s.balance.available_sat);
     $('b-pend').textContent=fmt(s.balance.pending_sat);
     $('b-imm').textContent=fmt(s.balance.immature_sat);
@@ -346,7 +403,29 @@ async function refresh(){
       (u.mature?'available':'immature (needs 100 confirmations)'))+'</td></tr>').join('')+'</table>'
       :'<p style="color:#666">No UTXOs yet.</p>';
     $('k-path').textContent='wallet.dat: '+s.wallet.wallet_path+' · keypool '+s.wallet.keypool_size+' addresses';
-    $('m-state').textContent=s.mining?'Mining':'Stopped';
+    // 挖矿模式互斥：continuous / generate / stopped 只能居其一。
+    // Generate 运行中禁用 Start 与 Generate（后端同样硬拒绝 Start）；
+    // Continuous 中 Generate 可点，点击后后端先停持续再定量挖。
+    const mMode=s.mode||s.mining_mode||(s.mining?'continuous':'stopped');
+    const gDone=s.generate_done||0,gTarget=s.generate_target||0;
+    $('m-state').textContent=
+      mMode==='generate'?('Generate '+gDone+'/'+gTarget+
+        ' ('+Math.max(0,gTarget-gDone)+' remaining)'):
+      mMode==='continuous'?'Continuous':
+      (gTarget>0?('Stopped (Generate '+gDone+'/'+gTarget+')'):'Stopped');
+    $('m-start').disabled=mMode!=='stopped';
+    $('m-generate').disabled=mMode==='generate';
+    $('m-stop').disabled=mMode==='stopped';
+    $('m-mode-note').textContent=
+      mMode==='generate'?('Generate is running ('+gDone+'/'+gTarget+
+        '). Start Mining is disabled until Generate finishes or you '+
+        'press Stop Mining. Continuous mining will not resume.'):
+      mMode==='continuous'?('Continuous mining is running. Generate '+
+        'will stop continuous mining first, then mine exactly the '+
+        'number of blocks below and stop.'):
+      (gTarget>0?('Mining is stopped. Last Generate: '+gDone+'/'+
+        gTarget+' block(s).'):
+        'Real proof-of-work at the current difficulty — no shortcut.');
     $('m-diff').textContent=s.difficulty.toLocaleString(undefined,{maximumFractionDigits:6});
     $('m-hashrate').textContent=s.mine_stats.live_hashrate?s.mine_stats.live_hashrate.toLocaleString()+' hashes/sec':'-';
     $('m-eta').textContent=fmtDur(s.estimated_block_seconds);
@@ -356,19 +435,29 @@ async function refresh(){
     $('m-target').textContent='nBits '+s.nbits+' · target '+s.target+' · expected hashes per block '+
       s.expected_hashes.toLocaleString()+' · next retarget at block '+s.next_retarget_height.toLocaleString();
     $('m-reward').textContent='Next block reward = subsidy '+fmt(s.subsidy_sat)+' + mempool fees '+fmt(s.mempool_fees_sat);
+    updateThreadOptions(s.cpu_count);
+    updateGpuOptions(s.gpu);
+    $('m-device-state').textContent=s.mining?
+      (s.mining_device==='gpu'?('GPU: '+(s.mining_gpu_name||'GPU')):
+       s.mining_device==='cpu+gpu'?('CPU ('+s.mining_threads+' threads) + GPU: '+(s.mining_gpu_name||'GPU')):
+       'CPU ('+s.mining_threads+' threads)'):
+      'Stopped';
+    $('m-gpu-hashes').textContent=((s.mine_stats.live_gpu_attempts!=null?
+      s.mine_stats.live_gpu_attempts:s.mine_stats.gpu_attempts)||0).toLocaleString();
     const minerSel=$('m-miner'),cur=minerSel.value;
     minerSel.innerHTML=s.addresses.filter(a=>!a.change).map(a=>
       '<option value="'+a.address+'">'+esc(a.label||'address')+' '+a.address+'</option>').join('');
     if(cur)minerSel.value=cur;
     $('e-blocks').innerHTML=blockTable(s.recent_blocks)+
       (s.fork_blocks.length?'<h2 style="margin-top:18px">Fork blocks</h2>'+blockTable(s.fork_blocks):'');
-    $('p-port').textContent=s.p2p_port;
     $('p-list').innerHTML=s.peers.length?
-      '<table class="grid"><tr><th>Address</th><th>Direction</th><th>Peer height</th></tr>'+
-      s.peers.map(p=>'<tr><td class="mono">'+esc(p.addr)+'</td><td>'+esc(p.direction)+
+      '<table class="grid"><tr><th>Peer</th><th>Direction</th><th>Peer height</th></tr>'+
+      s.peers.map((p,i)=>'<tr><td>Peer '+(i+1)+'</td><td>'+esc(p.direction)+
       '</td><td>'+(p.height==null?'-':p.height)+'</td></tr>').join('')+'</table>'
       :'<p style="color:#666">No peers connected (single node still mines and transacts).</p>';
-    $('sb-sync').textContent='✓ Up to date. Processed '+s.height.toLocaleString()+' blocks.';
+    $('sb-sync').textContent=s.peers.length?
+      '✓ Connected. Processed '+s.height.toLocaleString()+' blocks.' :
+      '⚠ No peers connected yet — not synced with the network. Processed '+s.height.toLocaleString()+' blocks. Check your internet connection; the node keeps retrying the seed and backup node list automatically.';
     $('sb-height').innerHTML='<svg viewBox="0 0 16 16"><path d="M6 10 a3 3 0 0 0 4.2 0 l2-2 a3 3 0 1 0-4.2-4.2 l-1 1" fill="none" stroke="#555" stroke-width="1.6"/><path d="M10 6 a3 3 0 0 0-4.2 0 l-2 2 a3 3 0 1 0 4.2 4.2 l1-1" fill="none" stroke="#555" stroke-width="1.6"/></svg> '+s.height.toLocaleString();
     $('sb-peers').innerHTML='<svg viewBox="0 0 16 16"><rect x="1" y="10" width="2.6" height="4" fill="'+(s.peers.length>0?'#1a7f37':'#bbb')+'"/><rect x="5" y="7" width="2.6" height="7" fill="'+(s.peers.length>1?'#1a7f37':'#bbb')+'"/><rect x="9" y="4" width="2.6" height="10" fill="'+(s.peers.length>3?'#1a7f37':'#bbb')+'"/><rect x="13" y="1" width="2.6" height="13" fill="'+(s.peers.length>6?'#1a7f37':'#bbb')+'"/></svg> '+s.peers.length;
   }catch(e){
@@ -409,11 +498,44 @@ async function sendTx(){
     clearSend();refresh();
   }catch(e){toast('Send failed: '+e.message)}
 }
-async function startMining(){try{await api('/api/startmining',{miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value});toast('Mining started');refresh()}catch(e){toast('Error: '+e.message)}}
-async function stopMining(){try{await api('/api/stopmining',{});toast('Mining stopped');refresh()}catch(e){toast('Error: '+e.message)}}
-async function generate(){try{toast('Mining at full difficulty — this can take a long time…');
-  const r=await api('/api/generate',{n:+$('m-n').value,miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value});
-  toast('Mined to height '+r.height);refresh()}catch(e){toast('Error: '+e.message)}}
+async function startMining(){
+  if(STATE&&(STATE.mode||STATE.mining_mode)==='generate'){
+    toast('Generate is running — Start Mining is disabled');return}
+  $('m-start').disabled=true;
+  try{await api('/api/startmining',{miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value,device:$('m-device').value,gpu_index:+($('m-gpu').value||0)});
+    toast('Continuous mining started')}catch(e){toast('Error: '+e.message)}
+  refresh()}
+async function stopMining(){
+  try{const r=await api('/api/stopmining',{});
+    toast(r.mode==='stopped'?'Mining stopped — Stopped':'Mining stopping…')}
+  catch(e){toast('Error: '+e.message)}
+  refresh()}
+async function generate(){
+  const n=+$('m-n').value;
+  const wasMode=STATE?(STATE.mode||STATE.mining_mode):'stopped';
+  if(wasMode==='generate'){toast('Generate is already running');return}
+  // 立即禁用 Start/Generate 并显示切换中；后端原子处理：
+  // Continuous 中先停持续挖矿，再定量挖 n 块，挖满自动 Stopped。
+  $('m-start').disabled=true;$('m-generate').disabled=true;
+  $('m-stop').disabled=false;
+  $('m-state').textContent=wasMode==='continuous'?
+    ('Switching to Generate 0/'+n+' — continuous mining stopping…'):
+    ('Generate 0/'+n+' ('+n+' remaining)');
+  toast(wasMode==='continuous'?
+    ('Switching: continuous mining stops first, then Generate '+n+
+     ' block(s) and stop'):
+    'Mining at full difficulty — this can take a long time…');
+  try{
+    const r=await api('/api/generate',{n:n,miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value,device:$('m-device').value,gpu_index:+($('m-gpu').value||0)});
+    const done=(r.generate_done!=null?r.generate_done:(r.hashes||[]).length);
+    const target=(r.generate_target!=null?r.generate_target:n);
+    toast(done>=target?
+      ('Generate complete: '+done+'/'+target+' mined, height '+
+       r.height+' — Stopped'):
+      ('Generate stopped: '+done+'/'+target+' mined, height '+
+       r.height+' — Stopped'));
+  }catch(e){toast('Error: '+e.message)}
+  refresh()}
 async function search(){try{const r=await api('/api/search?q='+encodeURIComponent($('e-q').value.trim()));
   $('e-out').textContent=JSON.stringify(r,null,2)}catch(e){$('e-out').textContent='Error: '+e.message}}
 async function showBlock(h){show('explorer');try{const r=await api('/api/block?key='+h);
@@ -437,7 +559,7 @@ function aboutBox(){alert('Cyber Yield Coin Core 1.0.0\n\nA faithful replica of 
 async function quitNode(){
   if(!confirm('Exit CYC Core? The node will stop and save all data.'))return;
   try{await api('/api/console',{method:'stop',params:[]})}catch(e){}
-  document.body.innerHTML='<p style="padding:40px;font-family:sans-serif">CYC Core has shut down. You can close this tab.</p>';
+  document.body.innerHTML='<p style="padding:40px;font-family:sans-serif">CYC Core has shut down. This window will close; if it does not, you can close the window.</p>';
 }
 refresh();setInterval(refresh,2500);
 </script></body></html>

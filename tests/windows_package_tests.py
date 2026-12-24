@@ -35,11 +35,12 @@ def main():
           f'{os.path.getsize(ZIP) if os.path.isfile(ZIP) else 0}字节')
     # 结构完整
     required = [
-        'CYC-Qt.exe', 'README.md', 'SHA256SUMS',
+        'CYC-Qt.exe', 'WebView2Loader.dll', 'README.md', 'SHA256SUMS',
         'bin/cycd.bat', 'bin/cyc-cli.bat', 'bin/cyc-tx.bat',
         'bin/cyc-wallet.bat',
         'lib/cyc/cycd.py', 'lib/cyc/cyc_crypto.py', 'lib/cyc/ui.html',
-        'lib/cyc/cyc-miner-worker.py', 'lib/cyc/cyc-cli.py',
+        'lib/cyc/cyc-miner-worker.py', 'lib/cyc/gpu_miner.py',
+        'lib/cyc/metal-miner.swift', 'lib/cyc/cyc-cli.py',
         'lib/cyc/cyc-tx.py', 'lib/cyc/cyc-wallet.py',
         'lib/cyc/cyc-coin.png',
         'python/python.exe', 'python/pythonw.exe', 'python/python313.dll',
@@ -57,6 +58,18 @@ def main():
     check('CYC-Qt.exe为x86-64 PE', exe[:2] == b'MZ'
           and exe[pe_off:pe_off + 4] == b'PE\0\0' and machine == 0x8664,
           f'{len(exe)}字节 machine={machine:#x}')
+    # WebView2 原生窗口外壳：官方 Loader DLL 在 exe 旁且哈希与审计一致
+    # （Microsoft.Web.WebView2 1.0.4443.33 x64），运行时不捆绑
+    loader = os.path.join(DIST, 'WebView2Loader.dll')
+    check('WebView2Loader.dll为官方审计哈希',
+          os.path.isfile(loader) and sha256_file(loader) ==
+          'dd047a017443d2464760e48a135908e95a87d4b2a08e12e2b60ce54d94596044',
+          f'{os.path.getsize(loader) if os.path.isfile(loader) else 0}字节')
+    # 外壳含原生窗口标题与运行时缺失报错文案（不偷偷开浏览器冒充）
+    check('CYC-Qt.exe含窗口标题与运行时缺失文案',
+          'CYC Core - Wallet'.encode('utf-16-le') in exe
+          and b'Microsoft Edge WebView2 Runtime' in exe
+          and b'was not found on this computer' in exe)
     # _pth 含 lib\cyc（embeddable 隔离模式 import 路径）
     pth = open(os.path.join(DIST, 'python', 'python313._pth')).read()
     check('_pth含lib\\cyc路径', '..\\lib\\cyc' in pth, pth.replace('\n', '|'))
@@ -116,11 +129,68 @@ def main():
     check('README含免责与SmartScreen步骤',
           'no real value' in readme and 'SmartScreen' in readme
           and 'Run anyway' in readme and '%APPDATA%' in readme)
-    # Mac 包未被动过
+    check('README为原生窗口口径（非浏览器）',
+          'native window, not a browser' in readme
+          and 'WebView2 Runtime' in readme
+          and 'Your browser opens' not in readme)
+    # 瘦身（2026-12-24）：冗余 pyd/dll 已删、必需运行时齐全。
+    # unicodedata.pyd 必须在：http.client 对 host 做 idna 编码 ->
+    # stringprep -> unicodedata，cyc-cli 每条 RPC 都走。
+    removed = ['_asyncio.pyd', '_bz2.pyd', '_decimal.pyd',
+               '_elementtree.pyd', '_lzma.pyd', '_multiprocessing.pyd',
+               '_overlapped.pyd', '_queue.pyd', '_sqlite3.pyd', '_uuid.pyd',
+               '_wmi.pyd', '_zoneinfo.pyd', 'pyexpat.pyd',
+               'sqlite3.dll', 'winsound.pyd', 'python.cat']
+    still = [r for r in removed
+             if os.path.exists(os.path.join(DIST, 'python', r))]
+    check('瘦身冗余pyd/dll已删', not still, f'still={still}')
+    kept = ['_ctypes.pyd', 'libffi-8.dll',  # gpu_miner OpenCL ctypes
+            '_hashlib.pyd', '_socket.pyd', '_ssl.pyd', 'select.pyd',
+            'unicodedata.pyd', 'libcrypto-3.dll', 'libssl-3.dll',
+            'vcruntime140.dll', 'vcruntime140_1.dll']
+    gone = [k for k in kept
+            if not os.path.isfile(os.path.join(DIST, 'python', k))]
+    check('瘦身必需运行时齐全(含unicodedata/OpenSSL)', not gone,
+          f'gone={gone}')
+    # python313.zip 白名单：必需模块在、无关大包不在
+    with zipfile.ZipFile(os.path.join(DIST, 'python',
+                                      'python313.zip')) as z:
+        stdlib = z.namelist()
+    tops = {n.split('/')[0] for n in stdlib}
+    need = ['encodings/__init__.pyc', 'http/server.pyc',
+            'http/client.pyc', 'urllib/request.pyc', 'urllib/parse.pyc',
+            'email/__init__.pyc', 'json/__init__.pyc', 're/__init__.pyc',
+            'html/entities.pyc', 'argparse.pyc', 'webbrowser.pyc',
+            'ssl.pyc', 'socket.pyc', 'threading.pyc', 'subprocess.pyc',
+            'ctypes/__init__.pyc', 'sysconfig/__init__.pyc',  # ctypes 顶层依赖（3.13 为包）
+            'hashlib.pyc', 'secrets.pyc', 'tempfile.pyc', 'stringprep.pyc']
+    miss = [n for n in need if n not in stdlib]
+    banned = {'sqlite3', 'asyncio', 'multiprocessing', 'xml',
+              'unittest', 'pydoc.pyc', 'pydoc_data', 'tkinter', 'idlelib',
+              'test', 'zoneinfo', 'dbm', 'curses', 'logging', 'importlib'}
+    check('python313.zip白名单必需模块齐全', not miss, f'miss={miss}')
+    check('python313.zip无关大包已删', not (tops & banned),
+          f'found={sorted(tops & banned)} entries={len(stdlib)}')
+    check('win包明显小于旧包11.7MB', os.path.getsize(ZIP) < 8_500_000,
+          f'{os.path.getsize(ZIP)}字节')
+    # Mac 包只验结构（不钉死大小/SHA：三包整合时 Mac 合法重打，
+    # 钉死期望值必然过期；完整性由包内 SHA256SUMS 自洽保证，
+    # Mac 包本身由 package_tests.py 验收）。
     mac_zip = os.path.join(ROOT, 'CYC-Core-1.0.0-arm64-apple-darwin.zip')
-    check('Mac包大小/SHA不变',
-          os.path.getsize(mac_zip) == 618221 and sha256_file(mac_zip) ==
-          '9c5f72f2002d2226a60be8e64765b76e274a06b080cb24407ccc41b2423a4393')
+    mac_ok = os.path.isfile(mac_zip) and os.path.getsize(mac_zip) > 0
+    mac_names = []
+    if mac_ok:
+        with zipfile.ZipFile(mac_zip) as z:
+            mac_names = z.namelist()
+    check('Mac包存在且结构含app/外壳/GPU文件',
+          mac_ok
+          and any(n.endswith('CYC-Qt.app/Contents/MacOS/mac-shell.swift')
+                  for n in mac_names)
+          and any(n.endswith('gpu_miner.py') for n in mac_names)
+          and any(n.endswith('metal-miner.swift') for n in mac_names)
+          and any(n.endswith('SHA256SUMS') for n in mac_names),
+          f'{os.path.getsize(mac_zip) if mac_ok else 0}字节 '
+          f'entries={len(mac_names)}')
     passed = sum(RESULTS)
     print(f'\n{passed}/{len(RESULTS)} 通过')
     return 0 if passed == len(RESULTS) else 1

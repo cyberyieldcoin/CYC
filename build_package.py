@@ -5,69 +5,112 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 DIST_NAME = 'CYC-Core-1.0.0-arm64-apple-darwin'
 DIST = os.path.join(ROOT, DIST_NAME)
 ZIP = os.path.join(ROOT, DIST_NAME + '.zip')
-ICON = os.path.join(ROOT, 'src', 'cyc-coin.png')
-WHITEPAPER = os.path.join(ROOT, 'doc', 'whitepaper.md')
+ICON = os.path.expanduser('~/workspace/cyc-coin/cyc-icon.png')
+WHITEPAPER = os.path.expanduser('~/workspace/cyc-coin/whitepaper.md')
 
 LAUNCHER = '''#!/bin/sh
-# CYC-Qt 启动器：检查 python3 真能运行，启动节点并打开浏览器界面。
+# CYC-Qt 启动器：原生窗口外壳（WKWebView，源码 mac-shell.swift 随包）。
+# 首次运行用系统 xcrun swiftc 编译外壳并缓存到
+# ~/Library/Application Support/CYC-Qt/（避开 AppTranslocation 只读挂载），
+# 之后直接运行缓存二进制；源码哈希变化自动重编。
+# 不打开浏览器，界面不显示节点内部地址。缺命令行工具弹窗引导安装。
 DIR="$(cd "$(dirname "$0")" && pwd)"
 export PYTHONDONTWRITEBYTECODE=1
-if ! /usr/bin/python3 -c "import sys; sys.exit(0 if sys.version_info>=(3,8) else 1)" 2>/dev/null; then
-  osascript -e 'display alert "CYC Core 需要 Python 3" message "请先在终端执行 xcode-select --install 安装 Apple 命令行工具，然后再打开 CYC-Qt。"' 2>/dev/null
-  echo "需要 Python 3：请执行 xcode-select --install 后重试。" >&2
+alert() {
+  osascript -e "display alert \"$1\" message \"$2\"" 2>/dev/null
+  echo "$1：$2" >&2
+}
+clt_alert() {
+  alert "CYC Core 需要 Apple 命令行工具" "原生窗口和节点都需要它。请在终端执行 xcode-select --install 安装完成后，再重新打开 CYC-Qt。钱包和链数据不会丢。"
+}
+if [ ! -f "$DIR/cycd.py" ] || [ ! -f "$DIR/mac-shell.swift" ]; then
+  alert "CYC Core 文件缺失" "请把解压出来的文件夹整个删掉，重新解压后再打开 CYC-Qt，不要和旧文件夹合并。钱包和链数据不在这个文件夹里，删掉不会丢币。"
   exit 1
 fi
-# 节点已在运行则只打开界面（带时间戳防浏览器缓存旧占位页）
-if /usr/bin/python3 -c "import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1',28332))" 2>/dev/null; then
-  if /usr/bin/python3 -c "
+if ! /usr/bin/python3 -c "import sys; sys.exit(0 if sys.version_info>=(3,8) else 1)" 2>/dev/null; then
+  clt_alert
+  exit 1
+fi
+if ! /usr/bin/xcrun swiftc --version >/dev/null 2>&1; then
+  clt_alert
+  exit 1
+fi
+# 编译/复用原生外壳缓存
+CACHE_DIR="$HOME/Library/Application Support/CYC-Qt"
+SHELL_BIN="$CACHE_DIR/CYC Core"
+SHELL_SRC="$DIR/mac-shell.swift"
+HASH_FILE="$CACHE_DIR/mac-shell.sha256"
+mkdir -p "$CACHE_DIR" || { alert "CYC Core 无法启动" "无法创建缓存目录 ~/Library/Application Support/CYC-Qt，请检查磁盘空间和权限后重试。"; exit 1; }
+SRC_HASH=$(/usr/bin/shasum -a 256 "$SHELL_SRC" 2>/dev/null | awk '{print $1}')
+if [ -z "$SRC_HASH" ]; then
+  alert "CYC Core 无法启动" "读取原生窗口源码失败。请重新解压后再打开 CYC-Qt。钱包和链数据不会丢。"
+  exit 1
+fi
+if [ ! -x "$SHELL_BIN" ] || [ "$(cat "$HASH_FILE" 2>/dev/null)" != "$SRC_HASH" ]; then
+  osascript -e 'display notification "首次启动正在准备原生窗口，请稍候…" with title "CYC Core"' 2>/dev/null
+  TMP_BIN="$CACHE_DIR/.CYC Core.tmp.$$"
+  if ! /usr/bin/xcrun swiftc -o "$TMP_BIN" "$SHELL_SRC" -framework Cocoa -framework WebKit >"$CACHE_DIR/compile.log" 2>&1; then
+    rm -f "$TMP_BIN"
+    alert "CYC Core 原生窗口编译失败" "请确认已安装 Apple 命令行工具（终端执行 xcode-select --install），然后重新打开 CYC-Qt。日志在 ~/Library/Application Support/CYC-Qt/compile.log。钱包和链数据不会丢。"
+    exit 1
+  fi
+  chmod +x "$TMP_BIN"
+  mv -f "$TMP_BIN" "$SHELL_BIN"
+  printf '%s\n' "$SRC_HASH" > "$HASH_FILE"
+fi
+# 单实例：外壳已在运行（含正在关窗停节点保存期间）直接提示，不重复开窗、
+# 不误杀正在保存的节点。Swift 侧 flock 是第二道防线。
+if /usr/bin/pgrep -f "Application Support/CYC-Qt/CYC Core" >/dev/null 2>&1; then
+  alert "CYC Core 已在运行" "CYC Core 窗口已经打开。请切换到已有窗口，不要重复打开。"
+  exit 0
+fi
+# 旧节点处理：健康则复用开窗；占内部通道但界面失效的旧 CYC 节点自动结束重启；
+# 非 CYC 程序占用则明确报错，绝不误杀、绝不开浏览器冒充。
+port_open() {
+  /usr/bin/python3 -c "import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1',28332))" 2>/dev/null
+}
+node_healthy() {
+  /usr/bin/python3 -c "
 import urllib.request,sys
 try:
     body=urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:28332/',timeout=3).read().decode(errors='ignore')
 except Exception:
     body=''
 sys.exit(0 if ('Balances' in body) else 1)
-" 2>/dev/null; then
-    open "http://127.0.0.1:28332/?v=$(date +%s)"
-  else
-    # 旧节点占端口但界面是占位/失效（多为从已删旧文件夹启动）：
-    # 找到占 28332 的进程，确认是 CYC 节点后自动结束它，再启动新节点。
-    OLD_PID=$(lsof -ti tcp:28332 -sTCP:LISTEN 2>/dev/null | head -1)
-    OLD_CMD=""
-    if [ -n "$OLD_PID" ]; then
-      OLD_CMD=$(ps -p "$OLD_PID" -o command= 2>/dev/null)
-    fi
-    case "$OLD_CMD" in
-      *cycd.py*|*CYC-Qt*|*Python*|*python3*)
-        kill "$OLD_PID" 2>/dev/null
-        i=0
-        while [ $i -lt 20 ]; do
-          if ! /usr/bin/python3 -c "import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1',28332))" 2>/dev/null; then
-            break
-          fi
-          i=$((i+1)); sleep 0.5
-        done
-        if /usr/bin/python3 -c "import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1',28332))" 2>/dev/null; then
-          kill -9 "$OLD_PID" 2>/dev/null
-          sleep 1
-        fi
-        ;;
-      *)
-        osascript -e 'display alert "CYC Core 端口被占用" message "28332 端口被其他程序占用，CYC 界面打不开。请打开「活动监视器」搜索 Python 并退出，再重新打开 CYC-Qt。钱包和链数据不会丢。"' 2>/dev/null
-        open "http://127.0.0.1:28332/?v=$(date +%s)"
-        exit 0
-        ;;
-    esac
-    # 端口已释放，落到下面启动新节点
-    if /usr/bin/python3 -c "import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1',28332))" 2>/dev/null; then
-      osascript -e 'display alert "CYC Core 旧节点还占着端口" message "自动结束旧节点失败。请打开「活动监视器」搜索 Python 并退出，再重新打开 CYC-Qt。钱包和链数据不会丢。"' 2>/dev/null
+" 2>/dev/null
+}
+if port_open && ! node_healthy; then
+  OLD_PID=$(lsof -ti tcp:28332 -sTCP:LISTEN 2>/dev/null | head -1)
+  OLD_CMD=""
+  if [ -n "$OLD_PID" ]; then
+    OLD_CMD=$(ps -p "$OLD_PID" -o command= 2>/dev/null)
+  fi
+  case "$OLD_CMD" in
+    *cycd.py*)
+      kill "$OLD_PID" 2>/dev/null
+      i=0
+      while [ $i -lt 20 ] && port_open; do
+        i=$((i+1)); sleep 0.5
+      done
+      if port_open; then
+        # 强杀前再确认仍是同一个 CYC 节点进程
+        NOW_CMD=$(ps -p "$OLD_PID" -o command= 2>/dev/null)
+        case "$NOW_CMD" in
+          *cycd.py*) kill -9 "$OLD_PID" 2>/dev/null; sleep 1 ;;
+        esac
+      fi
+      if port_open; then
+        alert "CYC Core 旧节点无法停止" "自动结束旧节点失败。请打开「活动监视器」搜索 Python 并退出，再重新打开 CYC-Qt。钱包和链数据不会丢。"
+        exit 1
+      fi
+      ;;
+    *)
+      alert "CYC Core 无法启动" "另一个程序正在阻止 CYC Core 启动。请退出占用程序后重新打开 CYC-Qt。钱包和链数据不会丢。"
       exit 1
-    fi
-  fi
-  if /usr/bin/python3 -c "import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1',28332))" 2>/dev/null; then
-    exit 0
-  fi
+      ;;
+  esac
 fi
-exec /usr/bin/python3 "$DIR/cycd.py" -open-browser
+exec "$SHELL_BIN" --app-dir "$DIR" --icon "$DIR/cyc-coin.png"
 '''
 
 INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
@@ -83,6 +126,7 @@ INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict>
 </plist>
 '''
@@ -105,13 +149,16 @@ def main():
     for d in (app_macos, app_res, lib, bin_dir, doc):
         os.makedirs(d, exist_ok=True)
     # app 内含节点代码（自包含双击启动）
-    for name in ('cycd.py', 'cyc_crypto.py', 'ui.html', 'cyc-miner-worker.py'):
+    for name in ('cycd.py', 'cyc_crypto.py', 'ui.html', 'cyc-miner-worker.py',
+                 'gpu_miner.py', 'metal-miner.swift'):
         copy(os.path.join(src, name), os.path.join(app_macos, name))
         copy(os.path.join(src, name), os.path.join(lib, name))
-    if os.path.exists(ICON):
-        copy(ICON, os.path.join(app_macos, 'cyc-coin.png'))
-        copy(ICON, os.path.join(lib, 'cyc-coin.png'))
-        copy(ICON, os.path.join(app_res, 'cyc-coin.png'))
+    # 原生窗口外壳源码随包（启动器首次运行用系统 swiftc 编译缓存）
+    copy(os.path.join(src, 'mac-shell.swift'),
+         os.path.join(app_macos, 'mac-shell.swift'))
+    copy(ICON, os.path.join(app_macos, 'cyc-coin.png'))
+    copy(ICON, os.path.join(lib, 'cyc-coin.png'))
+    copy(ICON, os.path.join(app_res, 'cyc-coin.png'))
     old_icns = os.path.join(ROOT, 'CYC.app', 'Contents', 'Resources', 'AppIcon.icns')
     if os.path.exists(old_icns):
         copy(old_icns, os.path.join(app_res, 'AppIcon.icns'))

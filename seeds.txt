@@ -1,0 +1,15 @@
+# CYC fallback seed list
+#
+# Purpose: if a node cannot reach its built-in seed node or any address
+# in its local peers.dat (zero connections for 60 seconds), it fetches
+# this file over HTTPS and tries the addresses below. This lets new
+# nodes join the network even after the original seed server moves or
+# expires: just update this file, nobody needs new software.
+#
+# Format: one host:port per line. Blank lines and lines starting with
+# # are ignored. At most 50 entries are used.
+#
+# Note: this list only provides addresses to try. It is never trusted
+# for chain data; every block is still fully validated by consensus
+# rules. Nodes started with -dnsseed=0 never fetch this file.
+43.136.33.228:28333

@@ -107,6 +107,35 @@ def main():
     finally:
         if proc.poll() is None:
             proc.kill()
+    # Mac 原生窗口外壳：源码随包、启动器编译缓存、不开浏览器
+    shell_src = os.path.join(DIST, 'CYC-Qt.app', 'Contents', 'MacOS',
+                             'mac-shell.swift')
+    launcher = open(os.path.join(
+        DIST, 'CYC-Qt.app', 'Contents', 'MacOS', 'CYC-Qt')).read()
+    swift = open(shell_src).read() if os.path.exists(shell_src) else ''
+    gpu_paths = ['CYC-Qt.app/Contents/MacOS/gpu_miner.py',
+                 'CYC-Qt.app/Contents/MacOS/metal-miner.swift',
+                 'lib/cyc/gpu_miner.py', 'lib/cyc/metal-miner.swift']
+    check('GPU挖矿源码随包且SHA覆盖', 'GPU挖矿',
+          all(os.path.exists(os.path.join(DIST, p)) for p in gpu_paths)
+          and all(any(p in l for l in lines) for p in gpu_paths))
+    check('Mac原生外壳源码随包且SHA覆盖', '原生窗口',
+          bool(swift) and any('mac-shell.swift' in l for l in lines)
+          and 'WKWebView' in swift and 'WKDownloadDelegate' in swift
+          and 'runJavaScriptConfirmPanelWithMessage' in swift
+          and 'runJavaScriptTextInputPanelWithPrompt' in swift
+          and 'NSTitlebarAccessoryViewController' in swift)
+    check('启动器首次swiftc编译缓存不开浏览器', '原生窗口',
+          'xcrun swiftc' in launcher
+          and 'Library/Application Support/CYC-Qt' in launcher
+          and 'mac-shell.sha256' in launcher
+          and 'xcode-select --install' in launcher
+          and 'pgrep' in launcher
+          and '-open-browser' not in launcher
+          and 'open "http' not in launcher)
+    check('外壳关窗停节点逻辑在源码', '原生窗口',
+          'windowShouldClose' in swift and '/api/console' in swift
+          and '\\"stop\\"' in swift)
     # 包内无后来功能代码
     hits = []
     for base, _d, files in os.walk(DIST):

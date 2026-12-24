@@ -9,95 +9,99 @@ A peer-to-peer electronic cash system — a faithful replica of Satoshi Nakamoto
 
 Whitepaper: [doc/whitepaper.md](doc/whitepaper.md)
 
-## Download (macOS, Apple Silicon)
+## Download
 
-Release package: `CYC-Core-1.0.0-arm64-apple-darwin.zip` (618,221 bytes,
-SHA-256 `9c5f72f2002d2226a60be8e64765b76e274a06b080cb24407ccc41b2423a4393`).
+All three platforms open a native desktop window (no browser, no address
+bar) titled `CYC Core - <wallet name>`. Closing the window stops the node.
 
-It is stored in this repository base64-encoded at
-[releases/CYC-Core-1.0.0-arm64-apple-darwin.zip.b64](releases/CYC-Core-1.0.0-arm64-apple-darwin.zip.b64).
-Download that file, then decode it in Terminal:
+| Platform | Package | Size | SHA-256 |
+| --- | --- | --- | --- |
+| macOS (Apple Silicon) | `CYC-Core-1.0.0-arm64-apple-darwin.zip` | 693,570 bytes | `8f7b247f0b66cf8b04d9da079bf5adbe8f3a190e032ebb50350e4aa39a2382ea` |
+| Windows (64-bit) | `CYC-Core-1.0.0-win64.zip` | 7,822,712 bytes | `09e66d104cb4c7f0756db46685bb3cdd622df0d7da5274b5baa5b42d1c1db6d7` |
+| Linux (x86_64) | `CYC-Core-1.0.0-x86_64-linux-gnu.tar.gz` | 193,615 bytes | `ebd93aea54b45fd30cd2c71ef0c0bc2022e4f6098255356c9a46d5d89d1e6428` |
 
-```sh
-base64 -D -i CYC-Core-1.0.0-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.0-arm64-apple-darwin.zip
-shasum -a 256 CYC-Core-1.0.0-arm64-apple-darwin.zip   # must match the SHA-256 above
-```
+Download from the repository's Releases page. The packages are also stored
+in this repository base64-encoded under `releases/`; decode with
+`base64 -d` (macOS: `base64 -D`) and verify the SHA-256 above before use.
 
-Then unzip it. The package follows the Bitcoin Core layout: `CYC-Qt.app`,
-`bin/cycd`, `bin/cyc-cli`, `bin/cyc-tx`, `bin/cyc-wallet`, `lib/`, `doc/`,
-`README.md`, `SHA256SUMS`.
+### macOS
 
-## Download (Windows, 64-bit)
+1. Unzip and double-click `CYC-Qt.app`. The native wallet window opens.
+2. If macOS blocks it (unsigned app): **System Settings → Privacy &
+   Security → Open Anyway**, then double-click again.
+3. Needs system `python3` and the Xcode Command Line Tools
+   (`xcode-select --install`); the native window shell compiles itself on
+   first launch and is cached afterwards.
 
-Release package: `CYC-Core-1.0.0-win64.zip` (11,753,688 bytes,
-SHA-256 `a4ae647f68afe73a7b5ac35a1ff5e81b9228359d0c69c0bcc6f39ef1ccb83536`).
+### Windows
 
-Download `CYC-Core-1.0.0-win64.zip` from the repository's Releases page
-(or build it from source with `python3 build_windows_package.py`), then
-verify it in PowerShell:
+1. Unzip to a normal folder and double-click `CYC-Qt.exe`.
+2. If SmartScreen blocks it (unsigned app): **More info → Run anyway**.
+3. Uses the system WebView2 runtime (built into Windows 10/11); if it is
+   missing the app says so and links the official Evergreen installer.
+   No Python installation is needed (a trimmed official python.org
+   embeddable Python 3.13.17 is bundled).
 
-```powershell
-certutil -hashfile CYC-Core-1.0.0-win64.zip SHA256   # must match the SHA-256 above
-```
+### Linux
 
-Then unzip it. The package follows the Bitcoin Core layout: `CYC-Qt.exe`,
-`bin\*.bat`, `lib\`, `doc\`, `README.md`, `SHA256SUMS`, plus a bundled
-official python.org embeddable Python 3.13.17 (64-bit) in `python\` — no
-Python installation is needed. Wallet and chain data live in `%APPDATA%\CYC`.
-
-## Run
-
-macOS:
-
-1. Double-click `CYC-Qt.app`. The wallet opens in your browser.
-2. If macOS blocks it (unsigned app): open **System Settings → Privacy &
-   Security**, scroll down, and click **Open Anyway** next to CYC-Qt, then
-   double-click it again.
-3. It needs a working system `python3`. If the launcher says it is missing,
-   run `xcode-select --install` in Terminal to install Apple's Command Line
-   Tools, then open CYC-Qt again.
-
-Windows:
-
-1. Double-click `CYC-Qt.exe`. The wallet opens in your browser.
-2. If Windows SmartScreen blocks it (unsigned app): click **More info**,
-   then **Run anyway**.
-3. On startup it automatically connects to the built-in seed node and syncs
-   the chain — no configuration needed. Open **Settings → Mining…** to mine.
+1. `tar xzf CYC-Core-1.0.0-x86_64-linux-gnu.tar.gz`, then run
+   `bin/cyc-qt`.
+2. Needs Python 3.10+ and GTK/WebKitGTK:
+   `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1`
+   (Fedora: `python3-gobject gtk3 webkit2gtk4.1`;
+   Arch: `python-gobject gtk3 webkit2gtk-4.1`).
+   If they are missing the app prints these package names and exits.
+3. Data directory is `~/.cyc`.
 
 ## Mine
 
-Open **Settings → Mining…**, choose the thread count, and start mining.
-Difficulty starts at 1, exactly as Bitcoin did at launch, and retargets every
-2,016 blocks toward one block every 10 minutes. At difficulty 1 a block takes
-about 4.29 billion hashes on average, so the first block may take tens of
-minutes. Coinbase rewards mature after 100 blocks before they can be spent.
+Open **Settings → Mining…**, choose the device (CPU, GPU, or CPU+GPU) and
+thread count, and start mining. Thread choices follow your logical CPU
+count. GPU mining uses Metal on macOS and OpenCL (your GPU vendor driver)
+on Windows/Linux; if no usable GPU is detected the dialog says why instead
+of pretending. **Generate** mines an exact number of blocks and stops;
+continuous mining and Generate are mutually exclusive.
+
+Difficulty starts at 1, exactly as Bitcoin did at launch, and retargets
+every 2,016 blocks toward one block every 10 minutes. At difficulty 1 a
+block takes about 4.29 billion hashes on average. Coinbase rewards mature
+after 100 blocks before they can be spent.
 
 ## Connect to another node
 
 A seed node is built in: on startup the node automatically connects to the
-seed at `43.136.33.228:28333`, syncs the chain, learns other peers through
-address exchange (`getaddr`/`addr`), and reconnects with backoff if the
-connection drops. Just open CYC-Qt and you are on the same chain as everyone
-else. Manual connection still works from **Tools → Peers** with
-`addnode <host>:28333`, or `-addnode=<host>:28333` on the daemon. Use
-`-dnsseed=0` to disable seed auto-connect, and `-seednode=<host>:28333` to
-add extra seeds. The P2P port is **28333** (RPC is 28332, local only).
-Everyone runs the same built-in genesis block.
+seed, syncs the chain, learns other peers through address exchange
+(`getaddr`/`addr`), and reconnects with backoff if the connection drops.
+If the seed and the saved peer list are both unreachable for a while, the
+node falls back to the public backup list in
+[seeds.txt](seeds.txt) in this repository — when a seed server expires,
+updating that one file is enough; new users do not need new software.
+The list only supplies addresses; blocks are still fully validated by
+consensus rules. Use `-dnsseed=0` to disable seed auto-connect and the
+backup list, `-seednode=<host>:28333` to add extra seeds, or manual
+`addnode` from **Settings → Peers…**. The P2P port is **28333** (RPC is
+28332, local only). Everyone runs the same built-in genesis block.
 
 ## Build from source
 
 ```sh
 python3 build_package.py            # macOS release package and zip
 python3 build_windows_package.py    # Windows release package and zip
+python3 build_linux_package.py      # Linux release package and tar.gz
 python3 tests/run_tests.py          # consensus / wallet / mining tests
 python3 tests/package_tests.py      # macOS package checks
-python3 tests/windows_package_tests.py  # Windows package checks
+python3 tests/windows_package_tests.py
+python3 tests/linux_package_tests.py
+python3 tests/gpu_miner_tests.py
 ```
 
-Source is in `src/` (`cycd.py`, `cyc_crypto.py`, `ui.html`, and the
-`cyc-cli` / `cyc-tx` / `cyc-wallet` / `cycd` command wrappers). Pure Python 3
-standard library, no third-party dependencies.
+Source is in `src/` (`cycd.py`, `cyc_crypto.py`, `ui.html`, native window
+shells, GPU miner, and the `cyc-cli` / `cyc-tx` / `cyc-wallet` / `cycd`
+command wrappers). Pure Python 3 standard library, no third-party
+dependencies. The Windows build needs `WebView2Loader.dll` from the
+official Microsoft.Web.WebView2 NuGet package placed in
+`src/third_party/webview2/` (see the README there; the build verifies
+its SHA-256).
 
 ## Wallet safety
 

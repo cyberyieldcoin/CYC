@@ -10,7 +10,7 @@ coinbase=补贴+手续费、区块1MB上限、MTP时间戳。
 不做SegWit/Taproot/闪电/助记词/RBF/钱包加密/P2SH等后来功能。
 纯 Python3 标准库。私钥只存本机 wallet.dat（权限600），绝不打印日志。
 """
-import argparse, base64, copy, hashlib, hmac, json, math, os, secrets, socket
+import argparse, base64, copy, hashlib, hmac, json, math, os, re, secrets, socket
 import subprocess
 import sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +21,10 @@ from cyc_crypto import (double_sha256, generate_privkey, privkey_to_pubkey_bytes
                         pubkey_to_address, validate_address, address_hash160,
                         hash160, privkey_to_wif, wif_to_privkey, ecdsa_sign, ecdsa_verify,
 )
+try:
+    import gpu_miner
+except Exception:  # 旧包缺 gpu_miner.py 时节点照常跑 CPU，GPU 明确报不可用
+    gpu_miner = None
 
 VERSION = '1.0.0'
 USER_AGENT = '/CYC Core:1.0.0/'
@@ -45,9 +49,92 @@ KEYPOOL_SIZE = 100
 # 种子节点（相当于比特币 DNS seed）：启动自动连接、断开退避重连；
 # 种子只同步区块，不持有任何钱包私钥。-dnsseed=0 可关闭。
 SEED_NODES = ['43.136.33.228:28333']
+# 备用节点列表：种子+peers.dat 都连不上（0 连接持续 SEED_LIST_DELAY 秒）时，
+# 才 HTTPS 拉取仓库里的 seeds.txt 学新地址；种子换 IP/到期时改那个文件即可，
+# 老软件不用换。列表只提供地址、不提供链数据，区块仍走全部共识校验；
+# -dnsseed=0 时一并关闭，绝不拉取。
+SEED_LIST_URL = 'https://raw.githubusercontent.com/cyberyieldcoin/CYC/main/seeds.txt'
+SEED_LIST_DELAY = 60        # 0 连接持续这么久才拉列表（先给种子/地址簿机会）
+SEED_LIST_TIMEOUT = 5       # 拉取超时（秒），失败静默
+SEED_LIST_RETRY = 600       # 拉取后至少隔这么久才再拉，且仍须 0 连接
+SEED_LIST_MAX_ENTRIES = 50  # 最多采纳条数，防投毒灌满地址簿
+SEED_LIST_MAX_BYTES = 64 * 1024   # 列表文件大小上限，超限整表拒绝
+SEED_LIST_MAX_LINE = 260    # 单行长度上限（最长域名 253 + :端口）
 MAX_OUTBOUND_PEERS = 8      # 出站连接上限，防连接爆炸
 MAX_KNOWN_PEERS = 200       # peers.dat 地址簿上限
 MAX_ADDR_PER_MSG = 100      # 单条 addr 消息最多携带地址数
+
+_SEED_HOST_LABEL = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+_SEED_HOST_RE = re.compile(
+    r'^(?:' + _SEED_HOST_LABEL + r'\.)*' + _SEED_HOST_LABEL + r'$')
+_SEED_IPV4_LIKE_RE = re.compile(r'^[0-9.]+$')
+
+def valid_seed_hostport(hostport):
+    """备用列表条目严格校验：host 为 IPv4 或域名，port 1-65535。
+
+    比 addr 消息的宽松校验严：拒绝空白/路径/用户信息/IPv6 字面量等
+    任何能把拨号目标带偏的写法；纯数字点分串必须真是合法 IPv4
+    （999.1.1.1 不能靠域名规则混过去）。
+    """
+    if not isinstance(hostport, str) or len(hostport) > SEED_LIST_MAX_LINE:
+        return False
+    host, sep, port = hostport.rpartition(':')
+    if not sep or not host or len(host) > 253:
+        return False
+    if not port.isdigit() or len(port) > 5 or not 1 <= int(port) <= 65535:
+        return False
+    if _SEED_IPV4_LIKE_RE.match(host):
+        parts = host.split('.')
+        return len(parts) == 4 and all(
+            p.isdigit() and len(p) <= 3 and int(p) <= 255 for p in parts)
+    return bool(_SEED_HOST_RE.match(host))
+
+def parse_seed_list(text):
+    """解析 seeds.txt：每行 host:port，# 注释/空行跳过，非法行跳过，
+    去重、封顶 SEED_LIST_MAX_ENTRIES 条。只返回地址，不信任任何链数据。"""
+    entries = []
+    for line in str(text).splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if len(line) > SEED_LIST_MAX_LINE or not valid_seed_hostport(line):
+            continue
+        if line not in entries:
+            entries.append(line)
+        if len(entries) >= SEED_LIST_MAX_ENTRIES:
+            break
+    return entries
+
+def cpu_count():
+    """本机逻辑核数（界面 Threads 选项 1..cpu_count 的依据），取不到兜底 1。"""
+    try:
+        return max(1, int(os.cpu_count() or 1))
+    except Exception:
+        return 1
+
+def clamp_mining_threads(threads):
+    """挖矿进程数钳制：下限 1，上限 max(64, cpu_count)。
+
+    24 核机器可真选 24；超过 64 核的机器按核数放开；
+    误填超大值（如 9999）最多到上限，不会真拉起上千进程。
+    """
+    try:
+        value = int(threads)
+    except Exception:
+        value = 1
+    return max(1, min(max(64, cpu_count()), value))
+
+def normalize_mining_device(device):
+    """挖矿设备归一化：cpu / gpu / cpu+gpu。非法值抛 ValueError，
+    调用方转成明确报错，绝不悄悄当 CPU 跑。"""
+    value = str(device or 'cpu').strip().lower().replace('_', '+') \
+        .replace(' ', '')
+    if value in ('cpu', 'gpu'):
+        return value
+    if value in ('cpu+gpu', 'gpu+cpu', 'both'):
+        return 'cpu+gpu'
+    raise ValueError(f'unknown mining device: {device!r} '
+                     f'(use cpu, gpu or cpu+gpu)')
 
 # ---------- 挖矿内循环（只优化算力，不改任何共识规则） ----------
 # 区块头仍是 _block_hash 的 JSON 序列化，字段与顺序一字不改；
@@ -363,10 +450,27 @@ def validate_any_address(address):
 # ---------------- 节点 ----------------
 class Node:
     def __init__(self, datadir, rpcport=28332, p2pport=28333, lan=False, wallet_name='default',
-                 txindex=False, seed_nodes=None,
-                 _test_pow_limit_target=None, _test_max_block_size=None):
+                 txindex=False, seed_nodes=None, dnsseed=None,
+                 _test_pow_limit_target=None, _test_max_block_size=None,
+                 _test_seed_list_url=None, _test_seed_list_delay=None,
+                 _test_seed_list_retry=None):
         # seed_nodes=None 用内置种子；传 [] 关闭自动连接（测试/隔离节点）
         self.seed_nodes = list(SEED_NODES) if seed_nodes is None else list(seed_nodes)
+        # dnsseed=None 时跟随 seed_nodes：有种子才启用备用列表，传 [] 的
+        # 隔离节点不拉列表；main() 显式传 dnsseed，-dnsseed=0 一并关列表。
+        self.dnsseed = bool(self.seed_nodes) if dnsseed is None else bool(dnsseed)
+        # 备用列表地址写死 SEED_LIST_URL；_test_* 仅构造参数注入（同
+        # _test_pow_limit_target），无命令行/配置/环境变量/UI/RPC 入口，
+        # 外部无法借此改向，测试用它指向本地 HTTP 服务。
+        self._seed_list_url = _test_seed_list_url or SEED_LIST_URL
+        self._seed_list_delay = SEED_LIST_DELAY if _test_seed_list_delay is None \
+            else _test_seed_list_delay
+        self._seed_list_retry = SEED_LIST_RETRY if _test_seed_list_retry is None \
+            else _test_seed_list_retry
+        self._seed_list_fetches = 0     # 累计拉取次数（测试/日志核对用）
+        self._seed_list_next_at = 0.0   # 下次允许拉取时间（退避）
+        self._seed_list_fetching = False
+        self._zero_conn_since = None    # 0 连接起始时间
         self._connect_stop = threading.Event()
         self._connect_thread = None
         self._dialing = set()          # 正在拨号的地址，防重复连接
@@ -381,14 +485,43 @@ class Node:
         self.lock = threading.RLock()
         self.peers = []
         self.mining = False
+        # 挖矿模式互斥状态机：stopped / continuous / generate 三者只能居其一。
+        # mining=True 表示任一模式正在挖（continuous 或 generate）；
+        # Generate 定量挖满或 Stop 后回到 stopped，绝不自动恢复 continuous。
+        self.mining_mode = 'stopped'
+        self.generate_done = 0
+        self.generate_target = 0
+        self.generate_start_height = None
+        self._mine_session = 0      # 每次占用挖矿递增，旧线程收尾不误清新会话
+        self._stop_epoch = 0        # Stop 递增，校验期被 Stop 的启动/Generate 作废
+        self._mine_thread = None    # continuous 挖矿线程
+        self._generate_thread = None  # 正在跑 Generate 的调用线程
+        # 当前会话挖矿真正结束（worker 已清理）时置位。Stop 等这个事件，
+        # 不 join Generate 调用线程：那可能是 HTTP keep-alive 处理线程，
+        # Generate 返回后线程还活着等下一请求，join 会假超时。
+        self._mine_done_event = threading.Event()
+        self._mine_done_event.set()
+        self._mine_stopping = False
         self.mining_threads = 1
         self.mining_miner = None
+        self.mining_device = 'cpu'
+        self.mining_gpu_index = 0
+        self.mining_gpu_name = ''
         self.mine_stop = threading.Event()
         self.mine_stats = {'attempts': 0, 'started_at': None, 'last_block_seconds': None,
                            'last_hashrate': 0, 'blocks_mined_session': 0, 'last_attempts': 0,
-                           'error': ''}
+                           'error': '', 'device': 'cpu', 'gpu_name': '',
+                           'gpu_attempts': 0, 'cpu_attempts': 0,
+                           'mode': 'stopped', 'generate_done': 0,
+                           'generate_target': 0}
         self._mine_counts = []
+        self._mine_gpu_slot = None   # _mine_counts 里 GPU 计数下标（无 GPU 时 None）
         self._mine_base_attempts = 0
+        self._mine_gpu_base_attempts = 0
+        self._gpu_info_cache = None
+        self._gpu_info_at = 0.0
+        self._gpu_detect_lock = threading.Lock()
+        self._gpu_detecting = False
         self._mine_started = None
         self._mine_nonce_max = 0xFFFFFFFF  # 测试可调小模拟 nonce 空间耗尽
         self.template_version = 0
@@ -1538,19 +1671,317 @@ class Node:
         for t in readers:
             t.join(timeout=1)
 
-    def mine_one_block(self, miner_address, threads=1, stop_event=None, coinbase_style='p2pkh'):
-        # threads 即进程数（界面 Threads 1/2/4/8）：>1 时多进程真并行，
-        # =1 时本进程内联跑同一优化内循环，免进程启动开销。
-        # nonce 空间耗尽（worker 正常 exit 0）：换 extranonce 重启多核，不报错。
-        # worker 异常退出/无进度：自动重启多核，连续 3 次仍失败才降级
-        # 本进程挖矿并报错，绝不静默停摆。
+    # ---------- GPU 检测（子进程隔离驱动崩溃/挂死，缓存 60 秒） ----------
+    def gpu_info(self, force=False):
+        """返回 {available, backend, devices:[{index,name,...}], reason}。
+        force=False 不阻塞：缓存过期时后台刷新，先返回旧缓存或 detecting
+        占位（界面 2.5 秒刷新一次，下一次就拿到真结果）。
+        force=True 同步检测（用户点 Start Mining 时，含 Mac 首次编译
+        Metal helper 的等待）。"""
+        now = time.time()
+        cache, at = self._gpu_info_cache, self._gpu_info_at
+        if cache is not None and now - at < 60 and not force:
+            return cache
+        if not force:
+            if not self._gpu_detecting:
+                self._gpu_detecting = True
+                threading.Thread(target=self._refresh_gpu_info,
+                                 daemon=True).start()
+            if cache is not None:
+                return cache
+            backend = 'metal' if sys.platform == 'darwin' else 'opencl'
+            return {'available': False, 'backend': backend, 'devices': [],
+                    'reason': 'Detecting GPU…', 'detecting': True}
+        return self._refresh_gpu_info()
+
+    def _refresh_gpu_info(self):
+        with self._gpu_detect_lock:
+            self._gpu_detecting = True
+            try:
+                info = self._detect_gpu_subprocess()
+            finally:
+                self._gpu_detecting = False
+            self._gpu_info_cache = info
+            self._gpu_info_at = time.time()
+            return info
+
+    def _detect_gpu_subprocess(self):
+        if gpu_miner is None:
+            return {'available': False,
+                    'backend': 'metal' if sys.platform == 'darwin' else 'opencl',
+                    'devices': [],
+                    'reason': 'GPU mining unavailable: gpu_miner.py is '
+                              'missing from the CYC Core package. Reinstall '
+                              'CYC Core from the official package.'}
+        env = {k: os.environ[k] for k in
+               ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot',
+                'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'windir')
+               if k in os.environ}
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
+        popen_kw = {}
+        if sys.platform == 'win32':
+            popen_kw['creationflags'] = \
+                getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+        try:
+            script = gpu_miner.materialize_self(self.datadir)
+            proc = subprocess.run(
+                [sys.executable, script, '--detect',
+                 '--datadir', self.datadir],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=360 if sys.platform == 'darwin' else 30,
+                env=env, **popen_kw)
+        except subprocess.TimeoutExpired:
+            return {'available': False,
+                    'backend': 'metal' if sys.platform == 'darwin' else 'opencl',
+                    'devices': [],
+                    'reason': 'GPU mining unavailable: GPU detection timed '
+                              'out (driver not responding). Update your GPU '
+                              'driver, then restart CYC Core.'}
+        except Exception as e:
+            return {'available': False,
+                    'backend': 'metal' if sys.platform == 'darwin' else 'opencl',
+                    'devices': [],
+                    'reason': f'GPU mining unavailable: GPU detection failed: '
+                              f'{type(e).__name__}: {e}'}
+        for line in reversed((proc.stdout or '').strip().splitlines()):
+            try:
+                info = json.loads(line)
+                break
+            except ValueError:
+                continue
+        else:
+            detail = (proc.stderr or proc.stdout or '').strip()[:300]
+            return {'available': False,
+                    'backend': 'metal' if sys.platform == 'darwin' else 'opencl',
+                    'devices': [],
+                    'reason': 'GPU mining unavailable: GPU detection '
+                              f'returned no result ({detail})'}
+        info.setdefault('devices', [])
+        info.setdefault('reason', '')
+        info['available'] = bool(info.get('available') and info['devices'])
+        return info
+
+    def _require_gpu(self, gpu_index, force=False):
+        """选 GPU 前的硬门：不可用/下标越界明确抛 CycError（带原因与
+        安装指引），绝不偷偷只跑 CPU 冒充 GPU。返回设备名。"""
+        info = self.gpu_info(force=force)
+        if info.get('detecting') or not info.get('available'):
+            info = self.gpu_info(force=True)
+        if not info.get('available'):
+            raise CycError(info.get('reason') or
+                           'GPU mining unavailable on this computer.')
+        devices = info['devices']
+        try:
+            index = int(gpu_index)
+        except Exception:
+            index = -1
+        if index < 0 or index >= len(devices):
+            raise CycError(f'GPU mining unavailable: GPU index {gpu_index} '
+                           f'out of range ({len(devices)} device(s) found: '
+                           + ', '.join(d.get('name', '?') for d in devices)
+                           + ')')
+        return devices[index].get('name', 'GPU')
+
+    def _mine_combined(self, prefix, suffix, target_bytes, cpu_workers,
+                       gpu_index, counts, stop_event, base_height,
+                       base_version):
+        """GPU（+可选 CPU）并行挖矿：CPU worker 与 GPU worker 同协议
+        子进程，nonce 区间不重叠——CPU 占低区 [0, split)，GPU 占
+        [split, nonce_max]（GPU-only 时 split=0 全区间归 GPU）。
+        counts 末位为 GPU 真实尝试数，其余为各 CPU worker。
+        返回 (found_nonce, found_kind, error_detail, exhausted)。"""
+        nonce_max = self._mine_nonce_max
+        if cpu_workers > 0:
+            split = (1 << 28) if nonce_max >= (1 << 29) \
+                else (nonce_max + 1) // 2
+        else:
+            split = 0
+        env = {k: os.environ[k] for k in
+               ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot',
+                'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'windir')
+               if k in os.environ}
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
+        popen_kw = {}
+        if sys.platform == 'win32':
+            popen_kw['creationflags'] = \
+                getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+        entries = []   # {kind, idx, proc, done, stderr}
+        readers = []
+        found = {}
+        found_lock = threading.Lock()
+        gpu_slot = len(counts) - 1
+
+        def read_stdout(entry):
+            try:
+                for line in entry['proc'].stdout:
+                    parts = line.split(None, 2)
+                    if not parts:
+                        continue
+                    if parts[0] == 'G' and entry['kind'] == 'gpu':
+                        name = line[2:].strip()
+                        if name:
+                            self.mining_gpu_name = name
+                            self.mine_stats['gpu_name'] = name
+                    elif len(parts) >= 2 and parts[0] in ('C', 'D'):
+                        counts[entry['idx']] = int(parts[1])
+                        if parts[0] == 'D':
+                            entry['done'] = True
+                    elif len(parts) >= 3 and parts[0] == 'F':
+                        counts[entry['idx']] = int(parts[2])
+                        with found_lock:
+                            found.setdefault('nonce', int(parts[1]))
+                            found.setdefault('kind', entry['kind'])
+            except (ValueError, OSError):
+                pass
+
+        def read_stderr(entry):
+            try:
+                for line in entry['proc'].stderr:
+                    if len(entry['stderr']) < 50:
+                        entry['stderr'].append(line.rstrip())
+            except OSError:
+                pass
+
+        def launch(kind, idx, argv, job):
+            proc = subprocess.Popen(
+                argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, bufsize=1, env=env,
+                **popen_kw)
+            proc.stdin.write(json.dumps(job) + '\n')
+            proc.stdin.close()
+            entry = {'kind': kind, 'idx': idx, 'proc': proc,
+                     'done': False, 'stderr': []}
+            entries.append(entry)
+            for fn in (read_stdout, read_stderr):
+                t = threading.Thread(target=fn, args=(entry,), daemon=True)
+                t.start()
+                readers.append(t)
+            return entry
+
+        base_job = {'prefix': base64.b64encode(prefix).decode(),
+                    'suffix': base64.b64encode(suffix).decode(),
+                    'target': target_bytes.hex()}
+        try:
+            if cpu_workers > 0:
+                worker = _materialize_miner_worker(self.datadir)
+                if not worker or not os.path.exists(worker):
+                    return None, '', \
+                        f'miner worker script not found: {worker}', False
+                for i in range(cpu_workers):
+                    launch('cpu', i, [sys.executable, worker],
+                           {**base_job, 'start': i, 'step': cpu_workers,
+                            'batch': _MINE_BATCH, 'nonce_max': split - 1})
+            if gpu_miner is None:
+                raise CycError('GPU mining unavailable: gpu_miner.py is '
+                               'missing from the CYC Core package.')
+            try:
+                gpu_argv = gpu_miner.gpu_worker_command(self.datadir)
+            except Exception as e:
+                raise CycError(str(e))
+            launch('gpu', gpu_slot, gpu_argv,
+                   {**base_job, 'start': split, 'step': 1,
+                    'nonce_max': nonce_max, 'gpu_index': int(gpu_index)})
+        except CycError as e:
+            self._stop_workers([en['proc'] for en in entries], readers)
+            return None, '', str(e), False
+        except Exception:
+            detail = traceback.format_exc().strip().splitlines()[-1]
+            self._stop_workers([en['proc'] for en in entries], readers)
+            return None, '', f'failed to start mining workers: {detail}', False
+
+        last_progress = time.time()
+        last_total = 0
+        gpu_last_progress = time.time()
+        gpu_last_count = 0
+        abnormal = ''
+        dead_since = {}
+        while True:
+            if 'nonce' in found or stop_event.is_set():
+                break
+            if self.height >= base_height or \
+                    self.template_version != base_version:
+                break
+            total = sum(counts)
+            now = time.time()
+            if total != last_total:
+                last_total = total
+                last_progress = now
+            if counts[gpu_slot] != gpu_last_count:
+                gpu_last_count = counts[gpu_slot]
+                gpu_last_progress = now
+            for entry in entries:
+                proc = entry['proc']
+                if proc.poll() is not None and not entry['done'] \
+                        and 'nonce' not in found:
+                    key = id(entry)
+                    if key not in dead_since:
+                        dead_since[key] = now
+                    elif now - dead_since[key] > 0.5:
+                        err = [ln for ln in entry['stderr'] if ln.strip()]
+                        abnormal = err[-1][:300] if err else (
+                            f"{entry['kind']} mining worker exited with "
+                            f"code {proc.returncode}")
+            if abnormal:
+                break
+            if not any(en['proc'].poll() is None for en in entries):
+                break
+            gpu_entry = entries[-1]
+            if gpu_entry['proc'].poll() is None and not gpu_entry['done'] \
+                    and now - gpu_last_progress > 120:
+                abnormal = ('no progress from GPU mining worker for 120s '
+                            '(GPU driver may have hung)')
+                break
+            if now - last_progress > 90 and total == 0:
+                abnormal = 'no progress from mining workers for 90s'
+                break
+            time.sleep(0.05)
+        self._stop_workers([en['proc'] for en in entries], readers)
+        if 'nonce' in found:
+            return found['nonce'], found.get('kind', ''), '', False
+        if stop_event.is_set() or self.height >= base_height \
+                or self.template_version != base_version:
+            return None, '', '', False
+        if entries and all(en['done'] and en['proc'].returncode == 0
+                           for en in entries):
+            return None, '', '', True
+        if not abnormal:
+            err = [ln for en in entries for ln in en['stderr'] if ln.strip()]
+            abnormal = err[-1][:300] if err else (
+                'mining worker exit codes '
+                f"{[en['proc'].returncode for en in entries]} "
+                f"exhausted {[en['done'] for en in entries]}")
+        return None, '', abnormal, False
+
+    def mine_one_block(self, miner_address, threads=1, stop_event=None, coinbase_style='p2pkh', device='cpu', gpu_index=0):
+        # threads 即 CPU 进程数（界面 Threads 1..cpu_count）：>1 时多进程
+        # 真并行，=1 时本进程内联跑同一优化内循环，免进程启动开销。
+        # device: cpu / gpu / cpu+gpu。选 GPU 先过 _require_gpu 硬门，
+        # 不可用明确抛错，绝不偷偷只跑 CPU 冒充 GPU；GPU 找到的 nonce
+        # 一律用现有 _block_hash 在 CPU 复验（hash <= target）才出块，
+        # 共识/区块格式一字不变。GPU worker 中途死亡重试 3 次后停挖
+        # 报错，不降级成 CPU-only 继续冒充。
+        # nonce 空间耗尽（worker 正常 exit 0）：换 extranonce 重启，不报错。
+        # CPU worker 异常退出/无进度：自动重启多核，连续 3 次仍失败才
+        # 降级本进程挖矿并报错，绝不静默停摆。
+        try:
+            device = normalize_mining_device(device)
+        except ValueError as e:
+            raise CycError(str(e))
+        gpu_name = ''
+        if device != 'cpu':
+            gpu_name = self._require_gpu(gpu_index)
+            self.mining_gpu_name = gpu_name
+            self.mine_stats['gpu_name'] = gpu_name
+        self.mine_stats['device'] = device
         stop_event = stop_event or threading.Event()
         started = time.time()
         total_attempts = 0
+        gpu_attempts = 0
         extranonce = 0
-        nproc = max(1, int(threads))
+        nproc = clamp_mining_threads(threads)
         mp_failed = False
-        mp_failures = 0  # 连续异常次数；耗尽/成功清零，>3 才降级单进程
+        mp_failures = 0  # 连续异常次数；耗尽/成功清零，>3 才降级/停挖
+        invalid_found = 0  # worker 报的 nonce 过不了 CPU 复验的次数
         while not stop_event.is_set():
             template = self.build_block_template(miner_address, extranonce=extranonce, coinbase_style=coinbase_style)
             base_height, base_version = template['height'], self.template_version
@@ -1561,10 +1992,48 @@ class Node:
             assert double_sha256(prefix + b'0' + suffix).hex() == self._block_hash(probe)
             self._mine_started = started
             self._mine_base_attempts = total_attempts
+            self._mine_gpu_base_attempts = gpu_attempts
             found_nonce = None
-            if nproc == 1 or mp_failed:
+            if device != 'cpu':
+                cpu_workers = nproc if device == 'cpu+gpu' else 0
+                counts = [0] * (cpu_workers + 1)
+                self._mine_counts = counts
+                self._mine_gpu_slot = cpu_workers
+                found_nonce, found_kind, worker_detail, exhausted = \
+                    self._mine_combined(
+                        prefix, suffix, target_bytes, cpu_workers,
+                        gpu_index, counts, stop_event,
+                        base_height, base_version)
+                total_attempts += sum(counts)
+                gpu_attempts += counts[-1]
+                if exhausted and found_nonce is None and not stop_event.is_set():
+                    mp_failures = 0
+                    self.mine_stats['error'] = ''
+                    self.log(f'nonce 空间耗尽（累计 {total_attempts} 次），'
+                             f'extranonce={extranonce + 1} 重启{device}挖矿')
+                    extranonce += 1
+                    continue
+                if worker_detail and found_nonce is None and not stop_event.is_set():
+                    mp_failures += 1
+                    if mp_failures <= 3:
+                        self.mine_stats['error'] = (
+                            f'mining worker error (retry {mp_failures}/3): '
+                            f'{worker_detail}')
+                        self.log(f'挖矿子进程异常（第{mp_failures}次），'
+                                 f'自动重启{device}: {worker_detail}')
+                        extranonce += 1
+                        stop_event.wait(min(0.5 * mp_failures, 2.0))
+                        continue
+                    raise CycError(
+                        f'{worker_detail} — mining stopped after 3 retries '
+                        f'(device={device}; not falling back to CPU-only)')
+                if found_nonce is not None:
+                    mp_failures = 0
+                    self.mine_stats['error'] = ''
+            elif nproc == 1 or mp_failed:
                 counts = [0]
                 self._mine_counts = counts
+                self._mine_gpu_slot = None
                 found_nonce, local = self._mine_inline(
                     prefix, suffix, target_bytes, stop_event,
                     base_height, base_version, counts)
@@ -1572,6 +2041,7 @@ class Node:
             else:
                 counts = [0] * nproc
                 self._mine_counts = counts
+                self._mine_gpu_slot = None
                 found_nonce, worker_detail, exhausted = self._mine_subprocess(
                     prefix, suffix, target_bytes, nproc, counts,
                     stop_event, base_height, base_version)
@@ -1608,71 +2078,325 @@ class Node:
                 block = copy.deepcopy(template)
                 block['nonce'] = found_nonce
                 block['hash'] = self._block_hash(block)
+                if int(block['hash'], 16) > target:
+                    # CPU 复验不过（GPU 内核/驱动异常）：换模板继续，
+                    # 连续 3 次明确停挖报错，不出假块、不无限打转。
+                    invalid_found += 1
+                    self.log(f'worker 返回 nonce={found_nonce} 未通过 CPU '
+                             f'复验（hash > target，第{invalid_found}次）')
+                    if invalid_found >= 3:
+                        raise CycError(
+                            'mining worker repeatedly returned nonces that '
+                            'fail CPU verification (hash > target) — mining '
+                            'stopped; check the GPU driver')
+                    extranonce += 1
+                    continue
                 try:
                     result = self.accept_block(block)
                 except CycError:
+                    extranonce += 1
                     continue
                 if result != 'main':
+                    extranonce += 1
                     continue
                 elapsed = max(time.time() - started, 0.001)
                 with self.lock:
                     self.mine_stats['attempts'] += total_attempts
+                    self.mine_stats['gpu_attempts'] += gpu_attempts
+                    self.mine_stats['cpu_attempts'] += \
+                        total_attempts - gpu_attempts
                     self.mine_stats['last_block_seconds'] = round(elapsed, 3)
                     self.mine_stats['last_hashrate'] = int(total_attempts / elapsed)
                     self.mine_stats['blocks_mined_session'] += 1
                     self.mine_stats['last_attempts'] = total_attempts
                 self.log(f'挖出区块 #{block["height"]} {block["hash"][:16]} '
-                         f'尝试 {total_attempts} 次 用时 {elapsed:.2f}s')
+                         f'尝试 {total_attempts} 次（GPU {gpu_attempts}）'
+                         f' 用时 {elapsed:.2f}s')
                 return block
             extranonce += 1
         return None
 
-    def generate_to_address(self, n, miner_address, threads=1, coinbase_style='p2pkh'):
-        hashes = []
-        for _ in range(int(n)):
-            block = self.mine_one_block(miner_address, threads=threads, coinbase_style=coinbase_style)
-            if block is None:
-                break
-            hashes.append(block['hash'])
-        return hashes
+    # ---------- 挖矿模式互斥（continuous / generate / stopped） ----------
+    # 根因（king 真机：Generate 填 5 却挖到 6 还不停）：旧 generate_to_address
+    # 不停持续挖矿、不设 mining 状态、也不传 stop_event，两条循环并发挖，
+    # Generate 定量结束后持续挖矿继续出块，Stop 对 Generate 也无效。
+    # 现统一状态机：任一时刻只有一种模式占用矿工；Generate 占用期间 Start
+    # 被后端硬拒绝；持续挖矿中点 Generate 先停持续并等其线程/worker 退出，
+    # 再定量挖，挖满回 stopped 且不恢复持续；Stop 对两种模式都发停止信号
+    # 并等挖矿线程退出（worker 随之清理）才返回。
+    _MINE_JOIN_TIMEOUT = 15.0
 
-    def start_mining(self, miner_address=None, threads=1, coinbase_style='p2pkh'):
+    def _sync_mine_stats_locked(self):
+        self.mine_stats['mode'] = self.mining_mode
+        self.mine_stats['generate_done'] = self.generate_done
+        self.mine_stats['generate_target'] = self.generate_target
+
+    def _mining_snapshot_locked(self):
+        return {'mining': self.mining, 'mode': self.mining_mode,
+                'mining_mode': self.mining_mode,
+                'generate_done': self.generate_done,
+                'generate_target': self.generate_target,
+                'generate_remaining': max(0, self.generate_target
+                                          - self.generate_done),
+                'generate_start_height': self.generate_start_height,
+                'miner': self.mining_miner,
+                'threads': self.mining_threads,
+                'device': self.mining_device,
+                'gpu_name': self.mining_gpu_name}
+
+    def _finish_mining_locked(self, session):
+        """挖矿线程收尾：仅当仍是当前会话才回 stopped，旧线程不误清新会话。
+        generate_done/target 保留，供界面显示 Stopped (Generate x/y)。"""
+        if self._mine_session == session:
+            self.mining = False
+            self.mining_mode = 'stopped'
+            self._mine_thread = None
+            self._generate_thread = None
+            self._mine_stopping = False
+            self._sync_mine_stats_locked()
+            self._mine_done_event.set()
+
+    def generate_to_address(self, n, miner_address, threads=1, coinbase_style='p2pkh', device='cpu', gpu_index=0):
+        n = int(n)
+        if n <= 0:
+            return []
+        threads = clamp_mining_threads(threads)
+        try:
+            device = normalize_mining_device(device)
+        except ValueError as e:
+            raise CycError(str(e))
         with self.lock:
-            if self.mining:
-                return {'mining': True, 'miner': self.mining_miner}
+            epoch = self._stop_epoch
+            if self.mining_mode == 'generate':
+                raise CycError(
+                    f'Generate is already running '
+                    f'({self.generate_done}/{self.generate_target}); '
+                    f'Stop Mining first or wait for it to finish.')
+            if not miner_address:
+                visible = [e for e in self.wallet['addresses']
+                           if not e.get('change')]
+                miner_address = visible[0]['address']
+            if not validate_address(miner_address):
+                raise CycError('矿工收款地址无效')
+        # 先校验 GPU 再切换：参数/GPU 不可用时不误停正在跑的持续挖矿。
+        gpu_name = ''
+        if device != 'cpu':
+            gpu_name = self._require_gpu(gpu_index)
+        with self.lock:
+            if epoch != self._stop_epoch:
+                raise CycError('Generate cancelled by Stop Mining.')
+            if self.mining_mode == 'generate':
+                raise CycError(
+                    f'Generate is already running '
+                    f'({self.generate_done}/{self.generate_target}); '
+                    f'Stop Mining first or wait for it to finish.')
+            # 原子占用 Generate：占用后 Start 立即被拒；持续挖矿先发停止
+            # 信号，随后在锁外等其线程退出，期间状态已显示 Generate 0/n。
+            prev_thread = self._mine_thread
+            prev_stop = self.mine_stop
+            was_continuous = self.mining_mode == 'continuous'
+            self._mine_session += 1
+            session = self._mine_session
+            stop_event = threading.Event()
+            self.mine_stop = stop_event
+            self.mining = True
+            self.mining_mode = 'generate'
+            self.generate_done = 0
+            self.generate_target = n
+            self.generate_start_height = None
+            self._generate_thread = threading.current_thread()
+            self._mine_thread = None
+            self._mine_done_event = threading.Event()
+            self._mine_stopping = False
+            self.mining_miner = miner_address
+            self.mining_threads = threads
+            self.mining_device = device
+            self.mining_gpu_index = int(gpu_index) if device != 'cpu' else 0
+            self.mining_gpu_name = gpu_name
+            self.mine_stats['started_at'] = int(time.time())
+            self.mine_stats['error'] = ''
+            self.mine_stats['device'] = device
+            self.mine_stats['gpu_name'] = gpu_name
+            self._sync_mine_stats_locked()
+            if was_continuous or (prev_thread is not None
+                                  and prev_thread.is_alive()):
+                prev_stop.set()
+        hashes = []
+        try:
+            if prev_thread is not None \
+                    and prev_thread is not threading.current_thread() \
+                    and prev_thread.is_alive():
+                prev_thread.join(timeout=self._MINE_JOIN_TIMEOUT)
+                if prev_thread.is_alive():
+                    raise CycError(
+                        'Continuous mining did not stop in time; '
+                        'Generate was not started.')
+            with self.lock:
+                if self._mine_session == session:
+                    # 持续线程已退出后才记起点：此后高度增量恰为定量块数。
+                    self.generate_start_height = self.height
+            if was_continuous:
+                self.log(f'已切换到 Generate：持续挖矿已停止，'
+                         f'定量挖 {n} 块后自动停止')
+            for _ in range(n):
+                if stop_event.is_set():
+                    break
+                block = self.mine_one_block(
+                    miner_address, threads=threads, stop_event=stop_event,
+                    coinbase_style=coinbase_style, device=device,
+                    gpu_index=gpu_index)
+                if block is None:   # Stop 中途停下：不再出块
+                    break
+                hashes.append(block['hash'])
+                with self.lock:
+                    if self._mine_session == session:
+                        self.generate_done = len(hashes)
+                        self._sync_mine_stats_locked()
+            return hashes
+        except Exception as e:
+            with self.lock:
+                if self._mine_session == session:
+                    self.mine_stats['error'] = str(e)
+            raise
+        finally:
+            with self.lock:
+                self._finish_mining_locked(session)
+
+    def start_mining(self, miner_address=None, threads=1, coinbase_style='p2pkh', device='cpu', gpu_index=0):
+        try:
+            device = normalize_mining_device(device)
+        except ValueError as e:
+            raise CycError(str(e))
+        with self.lock:
+            epoch = self._stop_epoch
+            if self.mining_mode == 'generate':
+                raise CycError(
+                    f'Cannot start continuous mining while Generate is '
+                    f'running ({self.generate_done}/'
+                    f'{self.generate_target}); Stop Mining first or wait '
+                    f'for Generate to finish.')
+            if self.mining_mode == 'continuous':
+                if self._mine_stopping or self.mine_stop.is_set():
+                    raise CycError('Mining is still stopping; '
+                                   'wait a moment and try again.')
+                return self._mining_snapshot_locked()
+            if self._mine_thread is not None and self._mine_thread.is_alive():
+                raise CycError('Mining is still stopping; '
+                               'wait a moment and try again.')
             if not miner_address:
                 visible = [e for e in self.wallet['addresses'] if not e.get('change')]
                 miner_address = visible[0]['address']
             if not validate_address(miner_address):
                 raise CycError('矿工收款地址无效')
+        # GPU 硬门在锁外跑（检测/首次编译 Metal helper 可能数秒到数十秒，
+        # 不能堵住界面刷新）；不可用直接抛错，mining 保持 False，
+        # 绝不偷偷只跑 CPU 冒充 GPU。
+        gpu_name = ''
+        if device != 'cpu':
+            gpu_name = self._require_gpu(gpu_index, force=True)
+        with self.lock:
+            if epoch != self._stop_epoch:
+                raise CycError('Start Mining cancelled by Stop Mining.')
+            if self.mining_mode == 'generate':
+                raise CycError(
+                    f'Cannot start continuous mining while Generate is '
+                    f'running ({self.generate_done}/'
+                    f'{self.generate_target}); Stop Mining first or wait '
+                    f'for Generate to finish.')
+            if self.mining_mode == 'continuous':
+                if self._mine_stopping or self.mine_stop.is_set():
+                    raise CycError('Mining is still stopping; '
+                                   'wait a moment and try again.')
+                return self._mining_snapshot_locked()
+            if self._mine_thread is not None and self._mine_thread.is_alive():
+                raise CycError('Mining is still stopping; '
+                               'wait a moment and try again.')
+            self._mine_session += 1
+            session = self._mine_session
             self.mining = True
+            self.mining_mode = 'continuous'
+            self.generate_done = 0
+            self.generate_target = 0
+            self.generate_start_height = None
+            self._generate_thread = None
+            self._mine_done_event = threading.Event()
+            self._mine_stopping = False
             self.mining_miner = miner_address
-            self.mining_threads = max(1, min(16, int(threads)))
+            self.mining_threads = clamp_mining_threads(threads)
+            self.mining_device = device
+            self.mining_gpu_index = int(gpu_index) if device != 'cpu' else 0
+            self.mining_gpu_name = gpu_name
             self.mine_stop = threading.Event()
             self.mine_stats['started_at'] = int(time.time())
             self.mine_stats['error'] = ''
+            self.mine_stats['device'] = device
+            self.mine_stats['gpu_name'] = gpu_name
+            self._sync_mine_stats_locked()
             stop_event = self.mine_stop
+            mining_threads = self.mining_threads
             def loop():
-                while not stop_event.is_set():
-                    try:
-                        self.mine_one_block(miner_address, threads=self.mining_threads,
-                                            stop_event=stop_event,
-                                            coinbase_style=coinbase_style)
-                    except Exception:
-                        traceback.print_exc()
-                        self.mine_stats['error'] = 'mining error: ' + traceback.format_exc().strip().splitlines()[-1]
-                        self.log('挖矿异常: ' + traceback.format_exc())
-                        time.sleep(1)
-                with self.lock:
-                    self.mining = False
-            threading.Thread(target=loop, daemon=True).start()
-            return {'mining': True, 'miner': miner_address, 'threads': self.mining_threads}
+                try:
+                    while not stop_event.is_set():
+                        try:
+                            self.mine_one_block(miner_address, threads=mining_threads,
+                                                stop_event=stop_event,
+                                                coinbase_style=coinbase_style,
+                                                device=device,
+                                                gpu_index=gpu_index)
+                        except CycError as e:
+                            # GPU 不可用/worker 连续死亡等硬错误：停挖并把
+                            # 原因显示到界面，不无限重试、不降级冒充。
+                            self.mine_stats['error'] = str(e)
+                            self.log('挖矿停止: ' + str(e))
+                            break
+                        except Exception:
+                            traceback.print_exc()
+                            self.mine_stats['error'] = 'mining error: ' + traceback.format_exc().strip().splitlines()[-1]
+                            self.log('挖矿异常: ' + traceback.format_exc())
+                            time.sleep(1)
+                finally:
+                    with self.lock:
+                        self._finish_mining_locked(session)
+            thread = threading.Thread(target=loop, daemon=True)
+            self._mine_thread = thread
+            thread.start()
+            return self._mining_snapshot_locked()
 
     def stop_mining(self):
-        self.mine_stop.set()
+        """两种模式都能停：发停止信号并等当前会话挖矿真正结束（worker 在
+        mine_one_block 内随 stop_event 清理、收尾置位 done 事件）才返回
+        stopped，无孤儿 worker、返回后不再出块。等待在锁外进行，避免与
+        挖矿线程互锁；不 join Generate 调用线程（可能是 HTTP keep-alive
+        处理线程，Generate 返回后仍活着，join 会假超时）。"""
         with self.lock:
-            self.mining = False
-        return {'mining': False}
+            self._stop_epoch += 1
+            session = self._mine_session
+            self.mine_stop.set()
+            done_event = self._mine_done_event
+            current = threading.current_thread()
+            is_miner_thread = current in (self._mine_thread,
+                                          self._generate_thread)
+            if self.mining_mode == 'stopped':
+                self.mining = False
+                self._sync_mine_stats_locked()
+                return {**self._mining_snapshot_locked(), 'stopped': True}
+            self._mine_stopping = True
+        if not is_miner_thread and \
+                not done_event.wait(timeout=self._MINE_JOIN_TIMEOUT):
+            with self.lock:
+                snap = self._mining_snapshot_locked()
+            raise CycError(
+                f"Mining did not stop within "
+                f"{int(self._MINE_JOIN_TIMEOUT)}s "
+                f"(mode={snap['mode']}); workers may still be exiting.")
+        with self.lock:
+            # 等待期间若已切换到新会话（如 Stop 后立刻 Generate），
+            # 不误清新会话，只汇报当前真实状态。
+            if self._mine_session == session and not is_miner_thread:
+                self._finish_mining_locked(session)
+            snap = self._mining_snapshot_locked()
+            snap['stopped'] = snap['mode'] == 'stopped'
+            return snap
 
     def live_hashrate(self):
         if self.mining and self._mine_started:
@@ -1775,7 +2499,83 @@ class Node:
                                      daemon=True).start()
             except Exception as e:
                 self.log(f'自动连接管理器异常（已忽略）: {type(e).__name__}')
+            self._maybe_fetch_seed_list()
             self._connect_stop.wait(2)
+
+    def _maybe_fetch_seed_list(self):
+        """0 连接持续够久才拉备用列表；有连接/未到退避时间都不拉。
+
+        在连接管理器线程里只做判断，真正拉取放独立线程，不阻塞拨号。
+        """
+        if not self.dnsseed or self._connect_stop.is_set():
+            return
+        now = time.time()
+        if len(list(self.peers)) > 0:
+            self._zero_conn_since = None
+            return
+        if self._zero_conn_since is None:
+            self._zero_conn_since = now
+            return
+        if now - self._zero_conn_since < self._seed_list_delay:
+            return
+        if self._seed_list_fetching or now < self._seed_list_next_at:
+            return
+        # 先占退避窗口再拉：成功失败都至少隔 _seed_list_retry 才重试，
+        # 且重试时仍须满足 0 连接持续条件，绝不刷屏/狂打。
+        self._seed_list_fetching = True
+        self._seed_list_next_at = now + self._seed_list_retry
+        threading.Thread(target=self._fetch_seed_list, daemon=True).start()
+
+    def _fetch_seed_list(self):
+        """HTTPS 拉 seeds.txt 学地址进 peers.dat，连接管理器随后逐个拨号。
+
+        安全：证书校验不关闭（默认 context）；ProxyHandler({}) 直连，
+        代理环境变量不影响；重定向只许同协议（https 不许降级 http）；
+        响应封顶 SEED_LIST_MAX_BYTES，条目经 parse_seed_list 严格校验
+        封顶 50 条；学到的只是地址，区块仍走全部共识校验。
+        失败只记一行日志静默退避，不崩、不重试风暴。
+        """
+        try:
+            import ssl
+            import urllib.error
+            import urllib.request
+            self._seed_list_fetches += 1
+            scheme = urlparse(self._seed_list_url).scheme
+
+            class _SameSchemeRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    if urlparse(newurl).scheme != scheme:
+                        raise urllib.error.URLError(
+                            '备用列表重定向协议降级，已拒绝')
+                    return super().redirect_request(
+                        req, fp, code, msg, headers, newurl)
+
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),   # 直连，忽略代理环境变量
+                urllib.request.HTTPSHandler(
+                    context=ssl.create_default_context()),  # 证书校验开
+                _SameSchemeRedirect())
+            req = urllib.request.Request(
+                self._seed_list_url,
+                headers={'User-Agent': USER_AGENT, 'Accept': 'text/plain'})
+            with opener.open(req, timeout=SEED_LIST_TIMEOUT) as resp:
+                raw = resp.read(SEED_LIST_MAX_BYTES + 1)
+            if len(raw) > SEED_LIST_MAX_BYTES:
+                self.log('备用节点列表超大小上限，整表拒绝')
+                return
+            entries = parse_seed_list(raw.decode('utf-8', errors='replace'))
+            learned = 0
+            for hp in entries:
+                if hp == f'127.0.0.1:{self.p2pport}':
+                    continue  # 不学自己
+                if self._remember_peer(hp):
+                    learned += 1
+            self.log(f'备用节点列表已拉取：有效 {len(entries)} 条，'
+                     f'新学 {learned} 条进地址簿')
+        except Exception as e:
+            self.log(f'备用节点列表拉取失败（静默退避）: {type(e).__name__}')
+        finally:
+            self._seed_list_fetching = False
 
     def _dial(self, hostport):
         try:
@@ -2007,9 +2807,19 @@ class Node:
             fork_blocks = [self.block_summary(b) for b in
                            sorted(self.blocks.values(), key=lambda x: -x['height'])
                            if b['hash'] not in main_set][:20]
+            self._sync_mine_stats_locked()
             return {
                 'version': VERSION,
-                'mode': '本地测试（中本聪原版规则，无真实价值，不能公开售卖）',
+                # mode = 当前挖矿模式 stopped/continuous/generate；
+                # 原链说明挪到 chain_mode，避免与挖矿模式同名混淆。
+                'mode': self.mining_mode,
+                'mining_mode': self.mining_mode,
+                'chain_mode': '本地测试（中本聪原版规则，无真实价值，不能公开售卖）',
+                'generate_done': self.generate_done,
+                'generate_target': self.generate_target,
+                'generate_remaining': max(0, self.generate_target
+                                          - self.generate_done),
+                'generate_start_height': self.generate_start_height,
                 'height': self.height, 'best_hash': self.tip['hash'],
                 'chainwork': format(self.tip.get('chainwork', 0), '064x'),
                 'issued_sat': self.issued_sat(), 'max_supply_sat': MAX_SUPPLY_SAT,
@@ -2028,9 +2838,20 @@ class Node:
                 'mempool_fees_sat': sum(t.get('fee_sat', 0) for t in self.mempool),
                 'mining': self.mining, 'miner': self.mining_miner,
                 'mining_threads': self.mining_threads,
+                'mining_device': self.mining_device,
+                'mining_gpu_name': self.mining_gpu_name,
+                'cpu_count': cpu_count(),
+                'gpu': self.gpu_info(),
                 'mine_stats': {**self.mine_stats, 'live_hashrate': hashrate,
                                'live_attempts': self.mine_stats['attempts'] + (
                                    self._mine_base_attempts + sum(self._mine_counts)
+                                   if self.mining else 0),
+                               'live_gpu_attempts': self.mine_stats['gpu_attempts'] + (
+                                   self._mine_gpu_base_attempts
+                                   + (self._mine_counts[self._mine_gpu_slot]
+                                      if self._mine_gpu_slot is not None
+                                      and self._mine_gpu_slot < len(self._mine_counts)
+                                      else 0)
                                    if self.mining else 0)},
                 'balance': bal, 'peers': self.peer_info(),
                 'rpc_port': self.rpcport, 'p2p_port': self.p2pport, 'lan': self.lan,
@@ -2191,9 +3012,9 @@ class Node:
             if not addr:
                 visible = [e for e in self.wallet['addresses'] if not e.get('change')]
                 addr = visible[0]['address']
-            return self.generate_to_address(n, addr, threads=int(arg(2, 1)), coinbase_style=str(arg(3, 'p2pkh') or 'p2pkh'))
+            return self.generate_to_address(n, addr, threads=int(arg(2, 1)), coinbase_style=str(arg(3, 'p2pkh') or 'p2pkh'), device=str(arg(4, 'cpu') or 'cpu'), gpu_index=int(arg(5, 0) or 0))
         if method == 'startmining':
-            return self.start_mining(arg(0), threads=int(arg(1, 1)), coinbase_style=str(arg(2, 'p2pkh') or 'p2pkh'))
+            return self.start_mining(arg(0), threads=int(arg(1, 1)), coinbase_style=str(arg(2, 'p2pkh') or 'p2pkh'), device=str(arg(3, 'cpu') or 'cpu'), gpu_index=int(arg(4, 0) or 0))
         if method == 'stopmining':
             return self.stop_mining()
         if method == 'getmininginfo':
@@ -2205,7 +3026,16 @@ class Node:
                     'estimated_block_seconds': s['estimated_block_seconds'],
                     'next_retarget_height': s['next_retarget_height'],
                     'mining': self.mining, 'miner': self.mining_miner,
-                    'threads': self.mining_threads, 'chainwork': s['chainwork']}
+                    'mode': s['mode'], 'mining_mode': s['mining_mode'],
+                    'generate_done': s['generate_done'],
+                    'generate_target': s['generate_target'],
+                    'generate_remaining': s['generate_remaining'],
+                    'threads': self.mining_threads,
+                    'device': self.mining_device,
+                    'gpu_name': self.mining_gpu_name,
+                    'gpu': s['gpu'],
+                    'gpu_attempts': s['mine_stats']['live_gpu_attempts'],
+                    'chainwork': s['chainwork']}
         if method == 'setdifficulty':
             raise CycError('严格比特币参数：难度由 2016 块重定规则决定，不能手动设置')
         if method == 'dumpprivkey':
@@ -2294,8 +3124,13 @@ class Node:
 
     def shutdown(self):
         time.sleep(0.3)
-        with self.lock:
+        # stop_mining 会等挖矿线程退出，等待期间不能持有 lock，
+        # 否则挖矿线程收尾拿不到锁而互等到超时。
+        try:
             self.stop_mining()
+        except Exception as e:
+            self.log('停止挖矿超时，继续关机: ' + str(e))
+        with self.lock:
             self._save_all()
             self.log('CYC Core 已停止，数据已保存')
         if self.httpd:
@@ -2470,15 +3305,21 @@ def make_handler(node):
             if action == 'startmining':
                 return node.start_mining(data.get('miner') or None,
                                          threads=int(data.get('threads', 1)),
-                                         coinbase_style=data.get('coinbase_style', 'p2pkh'))
+                                         coinbase_style=data.get('coinbase_style', 'p2pkh'),
+                                         device=data.get('device', 'cpu'),
+                                         gpu_index=int(data.get('gpu_index', 0) or 0))
             if action == 'stopmining':
                 return node.stop_mining()
             if action == 'generate':
                 miner = data.get('miner') or node.state()['addresses'][0]['address']
                 hashes = node.generate_to_address(int(data.get('n', 1)), miner,
                                                   threads=int(data.get('threads', 1)),
-                                                  coinbase_style=data.get('coinbase_style', 'p2pkh'))
-                return {'hashes': hashes, 'height': node.height}
+                                                  coinbase_style=data.get('coinbase_style', 'p2pkh'),
+                                                  device=data.get('device', 'cpu'),
+                                                  gpu_index=int(data.get('gpu_index', 0) or 0))
+                with node.lock:
+                    snap = node._mining_snapshot_locked()
+                return {'hashes': hashes, 'height': node.height, **snap}
             if action == 'addnode':
                 return node.add_node(data['node'])
             if action == 'validatechain':
@@ -2506,7 +3347,8 @@ wallet=default
 # lan=1
 # 连接指定节点（可多行，相当于 -addnode）
 # addnode=192.168.1.10:28333
-# 种子节点自动连接（默认开；设 0 关闭，相当于 -dnsseed=0）
+# 种子节点自动连接（默认开；设 0 关闭，相当于 -dnsseed=0；
+# 关闭后备用节点列表 seeds.txt 也一并关闭、绝不拉取）
 # dnsseed=0
 # 追加种子节点（可多行）
 # seednode=43.136.33.228:28333
@@ -2572,7 +3414,7 @@ def main(argv=None):
     ap.add_argument('-addnode', '--addnode', action='append', default=[],
                     help='连接节点 IP:端口，可多次')
     ap.add_argument('-dnsseed', '--dnsseed', type=int, default=None,
-                    help='种子节点自动连接（默认1开，0关）')
+                    help='种子节点自动连接（默认1开，0关；关时备用节点列表一并关）')
     ap.add_argument('-seednode', '--seednode', action='append', default=[],
                     help='追加种子节点 IP:端口，可多次')
     ap.add_argument('-wallet', '--wallet', default=None, help='钱包名（默认 default）')
@@ -2606,7 +3448,8 @@ def main(argv=None):
     seed_nodes = (list(SEED_NODES) + list(conf.get('seednode', []))
                   + list(args.seednode or [])) if dnsseed else []
     node = Node(datadir, rpcport=rpcport, p2pport=p2pport, lan=lan,
-                wallet_name=wallet, txindex=txindex, seed_nodes=seed_nodes)
+                wallet_name=wallet, txindex=txindex, seed_nodes=seed_nodes,
+                dnsseed=bool(dnsseed))
     node.start_p2p()
     bind = '0.0.0.0' if lan else '127.0.0.1'
     httpd = ThreadingHTTPServer((bind, rpcport), make_handler(node))
