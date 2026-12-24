@@ -16,9 +16,9 @@ bar) titled `CYC Core - <wallet name>`. Closing the window stops the node.
 
 | Platform | Package | Size | SHA-256 |
 | --- | --- | --- | --- |
-| macOS (Apple Silicon) | `CYC-Core-1.0.0-arm64-apple-darwin.zip` | 693,570 bytes | `8f7b247f0b66cf8b04d9da079bf5adbe8f3a190e032ebb50350e4aa39a2382ea` |
-| Windows (64-bit) | `CYC-Core-1.0.0-win64.zip` | 7,822,712 bytes | `09e66d104cb4c7f0756db46685bb3cdd622df0d7da5274b5baa5b42d1c1db6d7` |
-| Linux (x86_64) | `CYC-Core-1.0.0-x86_64-linux-gnu.tar.gz` | 193,615 bytes | `ebd93aea54b45fd30cd2c71ef0c0bc2022e4f6098255356c9a46d5d89d1e6428` |
+| macOS (Apple Silicon) | `CYC-Core-1.0.0-arm64-apple-darwin.zip` | 697,615 bytes | `64efc2a23074133974cd6e50f685cb296a93d69b6d333b7efb218bcbde2c620e` |
+| Windows (64-bit) | `CYC-Core-1.0.0-win64.zip` | 7,824,755 bytes | `b286e0c2009dec411e31ead0e7eac7d52dfe3e0b5b0a1d4566db1367711c4a1c` |
+| Linux (x86_64) | `CYC-Core-1.0.0-x86_64-linux-gnu.tar.gz` | 195,646 bytes | `cf0beed79dff5a1ce31ebde4e036b174e6df7f12f0938460de691c39d58f7834` |
 
 Download from the repository's Releases page. The macOS and Linux packages
 are also stored in this repository base64-encoded under `releases/`;

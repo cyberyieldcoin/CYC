@@ -211,7 +211,15 @@ a{color:#1a5fb4}
   <button class="btn primary" onclick="search()">Search</button></div>
  </div>
  <pre id="e-out">Recent blocks are listed below; click a height for details.</pre>
- <div id="e-blocks" style="margin-top:14px"></div>
+ <div id="e-detail" style="margin-top:14px"></div>
+ <div id="e-pager" style="margin-top:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+  <button class="smallbtn" id="e-newest" onclick="loadBlocks(0)">« Newest</button>
+  <button class="smallbtn" id="e-newer" onclick="loadBlocks(explorerPage-1)">‹ Newer</button>
+  <span id="e-range" style="color:#555"></span>
+  <button class="smallbtn" id="e-older" onclick="loadBlocks(explorerPage+1)">Older ›</button>
+  <button class="smallbtn" id="e-genesis" onclick="loadBlocks(999999)">Genesis »</button>
+ </div>
+ <div id="e-blocks" style="margin-top:10px"></div>
  <p><button class="btn" onclick="validateChain()">Verify Chain</button>
  <span id="e-validate" style="color:#555"></span></p>
 </section>
@@ -304,6 +312,51 @@ function txIcon(t){
   return '<svg class="ic" viewBox="0 0 22 22"><path d="M11 19 V7 M5 12 l6-6 6 6" fill="none" stroke="#c0392b" stroke-width="2.4"/></svg>';
 }
 function txType(t){return t.coinbase?'Mined':(t.net_sat>=0?'Received with':'Sent to')}
+let explorerPage=0,explorerTotalPages=1;
+function renderPager(d){
+  explorerPage=d.page;explorerTotalPages=d.total_pages;
+  $('e-range').textContent=d.blocks.length?
+    ('Blocks #'+d.from_height.toLocaleString()+' – #'+d.to_height.toLocaleString()+
+     ' · Page '+(d.page+1)+' of '+d.total_pages):'No blocks';
+  $('e-newest').disabled=!d.has_newer;
+  $('e-newer').disabled=!d.has_newer;
+  $('e-older').disabled=!d.has_older;
+  $('e-genesis').disabled=!d.has_older;
+}
+async function loadBlocks(page){
+  try{
+    const d=await api('/api/blocks?page='+Math.max(0,page)+'&per_page=20');
+    renderPager(d);
+    $('e-blocks').innerHTML=blockTable(d.blocks)+
+      (STATE&&STATE.fork_blocks&&STATE.fork_blocks.length?
+       '<h2 style="margin-top:18px">Fork blocks</h2>'+blockTable(STATE.fork_blocks):'');
+  }catch(e){toast('Error: '+e.message)}
+}
+function txDetailTable(details){
+  if(!details||!details.length)return '';
+  return '<h2 style="margin-top:18px">Transactions in this block ('+details.length+')</h2>'+
+   '<table class="grid"><tr><th>Txid</th><th>From</th><th>To</th><th>Amount</th><th>Fee</th></tr>'+
+   details.map(t=>{
+     const from=t.coinbase?'<b>Coinbase</b> (new coins)':
+       t.inputs.map(i=>'<span class="mono">'+esc(i.address||'(unknown)')+'</span>'+
+         (i.amount_sat!=null?'<br>'+fmt(i.amount_sat):'')).join('<br>');
+     const to=t.outputs.map(o=>'<span class="mono">'+esc(o.address||'(no address)')+
+       '</span><br>'+fmt(o.amount_sat)).join('<br>');
+     return '<tr><td class="mono">'+esc(t.txid)+(t.coinbase?'<br><b>coinbase</b>':'')+
+       '</td><td>'+from+'</td><td>'+to+'</td><td>'+fmt(t.total_out_sat)+
+       '</td><td>'+fmt(t.fee_sat)+'</td></tr>';
+   }).join('')+'</table>';
+}
+function renderBlockDetail(r){
+  $('e-out').textContent='Block #'+r.height+' · '+r.hash+'\n'+
+    'Time: '+new Date(r.timestamp*1000).toLocaleString()+
+    ' · Txs: '+r.tx_count+' · Subsidy: '+fmt(r.subsidy_sat)+
+    ' · Fees: '+fmt(r.fees_sat)+' · Miner total: '+fmt(r.reward_sat)+
+    ' · Confirmations: '+r.confirmations;
+  $('e-detail').innerHTML=txDetailTable(r.tx_details)+
+    '<details style="margin-top:10px"><summary style="cursor:pointer;color:#555">Raw JSON</summary>'+
+    '<pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>';
+}
 function blockTable(blocks){
   if(!blocks.length)return '<p style="color:#666">No blocks.</p>';
   return '<table class="grid"><tr><th>Height</th><th>Hash</th><th>Subsidy</th><th>Fees</th><th>Miner total</th><th>Txs</th><th>Size (bytes)</th><th>Time</th></tr>'+
@@ -448,8 +501,15 @@ async function refresh(){
     minerSel.innerHTML=s.addresses.filter(a=>!a.change).map(a=>
       '<option value="'+a.address+'">'+esc(a.label||'address')+' '+a.address+'</option>').join('');
     if(cur)minerSel.value=cur;
-    $('e-blocks').innerHTML=blockTable(s.recent_blocks)+
-      (s.fork_blocks.length?'<h2 style="margin-top:18px">Fork blocks</h2>'+blockTable(s.fork_blocks):'');
+    if(explorerPage===0){
+      renderPager({page:0,total_pages:Math.max(1,Math.ceil((s.height+1)/20)),
+        blocks:s.recent_blocks,
+        from_height:s.recent_blocks.length?s.recent_blocks[0].height:null,
+        to_height:s.recent_blocks.length?s.recent_blocks[s.recent_blocks.length-1].height:null,
+        has_newer:false,has_older:s.height+1>20});
+      $('e-blocks').innerHTML=blockTable(s.recent_blocks)+
+        (s.fork_blocks.length?'<h2 style="margin-top:18px">Fork blocks</h2>'+blockTable(s.fork_blocks):'');
+    }
     $('p-list').innerHTML=s.peers.length?
       '<table class="grid"><tr><th>Peer</th><th>Direction</th><th>Peer height</th></tr>'+
       s.peers.map((p,i)=>'<tr><td>Peer '+(i+1)+'</td><td>'+esc(p.direction)+
@@ -537,9 +597,11 @@ async function generate(){
   }catch(e){toast('Error: '+e.message)}
   refresh()}
 async function search(){try{const r=await api('/api/search?q='+encodeURIComponent($('e-q').value.trim()));
-  $('e-out').textContent=JSON.stringify(r,null,2)}catch(e){$('e-out').textContent='Error: '+e.message}}
+  if(r.type==='block')renderBlockDetail(r.block);
+  else{$('e-detail').innerHTML='';$('e-out').textContent=JSON.stringify(r,null,2)}
+ }catch(e){$('e-out').textContent='Error: '+e.message}}
 async function showBlock(h){show('explorer');try{const r=await api('/api/block?key='+h);
-  $('e-out').textContent=JSON.stringify(r,null,2)}catch(e){toast('Error: '+e.message)}}
+  renderBlockDetail(r)}catch(e){toast('Error: '+e.message)}}
 async function validateChain(){show('explorer');try{const r=await api('/api/validatechain',{});
   $('e-validate').textContent=JSON.stringify(r)}catch(e){$('e-validate').textContent='Error: '+e.message}}
 async function setLabel(address){const label=prompt('Label:', '');if(label==null)return;

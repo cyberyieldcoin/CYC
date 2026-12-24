@@ -622,6 +622,28 @@ def ui_rpc_tests():
     api('总览state', '/api/state')
     api('区块详情', '/api/block?key=1')
     api('搜索', '/api/search?q=1')
+    # 区块列表翻页：101 块后翻到创世块
+    p0 = api('区块翻页第0页', '/api/blocks?page=0&per_page=20')
+    check('翻页:最新页20条高度范围', 'Block Explorer翻页',
+          len(p0['blocks']) == 20 and p0['from_height'] == 101
+          and p0['to_height'] == 82 and p0['has_older'] and not p0['has_newer'],
+          f"from={p0['from_height']} to={p0['to_height']} pages={p0['total_pages']}")
+    plast = api('区块翻页末页', f"/api/blocks?page={p0['total_pages']-1}&per_page=20")
+    check('翻页:末页到创世块#0', 'Block Explorer翻页',
+          plast['to_height'] == 0 and plast['blocks'][-1]['height'] == 0
+          and not plast['has_older'] and plast['has_newer'],
+          f"to={plast['to_height']} n={len(plast['blocks'])}")
+    pgen = api('区块翻页Genesis钳制', '/api/blocks?page=999999&per_page=20')
+    check('翻页:超界页钳制到末页', 'Block Explorer翻页',
+          pgen['page'] == p0['total_pages'] - 1 and pgen['to_height'] == 0)
+    # 区块内转账明细：coinbase 标注 + 普通转账 from/to/fee
+    blk1 = api('区块明细coinbase', '/api/block?key=1')
+    d0 = blk1['tx_details'][0]
+    check('明细:coinbase标注/接收地址/金额/手续费0', '区块转账明细',
+          d0['coinbase'] and d0['inputs'][0]['coinbase']
+          and d0['outputs'][0]['address'] == addr
+          and d0['total_out_sat'] == 50 * SAT and d0['fee_sat'] == 0
+          and len(d0['txid']) == 64)
     new_addr = api('新建地址(keypool)', '/api/newaddress', {'label': 'UI测试'})['address']
     api('改标签', '/api/setlabel', {'address': new_addr, 'label': 'UI标签'})
     api('发送预估', '/api/estimate', {'to': recv, 'amount': 1, 'fee_rate': 5})
@@ -629,6 +651,16 @@ def ui_rpc_tests():
     api('手动挖块generate', '/api/generate', {'n': 1, 'miner': addr, 'threads': 1})
     api('手动挖块P2PK', '/api/generate',
         {'n': 1, 'miner': addr, 'threads': 1, 'coinbase_style': 'p2pk'})
+    blk_tx = api('区块明细转账块', '/api/block?key=102')
+    plain = [d for d in blk_tx['tx_details'] if not d['coinbase']]
+    check('明细:普通转账from/to/金额/手续费', '区块转账明细',
+          len(plain) == 1 and plain[0]['inputs'][0]['address'] == addr
+          and any(o['address'] == recv and o['amount_sat'] == SAT
+                  for o in plain[0]['outputs'])
+          and plain[0]['fee_sat'] > 0
+          and plain[0]['total_in_sat'] - plain[0]['total_out_sat']
+          == plain[0]['fee_sat'],
+          f"plain={len(plain)}")
     api('开始挖矿', '/api/startmining', {'miner': addr, 'threads': 1})
     time.sleep(0.3)
     api('停止挖矿', '/api/stopmining', {})

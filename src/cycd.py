@@ -2894,6 +2894,77 @@ class Node:
                 'confirmations': self.height - b['height'] + 1
                 if b['hash'] in set(self.main_hashes) else 0}
 
+    def list_blocks(self, page=0, per_page=20):
+        """Block Explorer 分页：page 0 = 最新一页，向旧翻直到创世块 #0。"""
+        with self.lock:
+            try:
+                page = int(page)
+            except (TypeError, ValueError):
+                raise CycError('page 必须是整数')
+            try:
+                per_page = int(per_page)
+            except (TypeError, ValueError):
+                raise CycError('per_page 必须是整数')
+            per_page = max(1, min(per_page, 100))
+            total = len(self.chain)  # 含创世块，高度 0..height
+            total_pages = max(1, (total + per_page - 1) // per_page)
+            page = max(0, min(page, total_pages - 1))
+            end = total - page * per_page          # 切片右端（不含）
+            start = max(0, end - per_page)         # 切片左端（含）
+            blocks = [self.block_summary(b)
+                      for b in reversed(self.chain[start:end])]
+            return {'blocks': blocks, 'page': page, 'per_page': per_page,
+                    'total_blocks': total, 'height': self.height,
+                    'total_pages': total_pages,
+                    'from_height': blocks[0]['height'] if blocks else None,
+                    'to_height': blocks[-1]['height'] if blocks else None,
+                    'has_newer': page > 0,
+                    'has_older': page < total_pages - 1}
+
+    def _tx_detail(self, tx, block=None, earlier_txs=None):
+        """一笔交易的明细：发送方（输入来源地址/金额）、接收方、手续费。"""
+        coinbase = bool(tx.get('coinbase'))
+        inputs_detail = []
+        total_in = 0
+        for inp in tx.get('inputs', []):
+            if inp.get('coinbase') is not None:
+                inputs_detail.append({'coinbase': True, 'address': None,
+                                      'amount_sat': None})
+                continue
+            prev = None
+            if earlier_txs and inp.get('txid') in earlier_txs:
+                prev = earlier_txs[inp['txid']]
+            else:
+                for b in self.chain:
+                    for t in b['txs']:
+                        if t['txid'] == inp.get('txid'):
+                            prev = t
+                            break
+                    if prev is not None:
+                        break
+            addr = amount = None
+            if prev is not None and 0 <= int(inp.get('vout', -1)) < len(prev['outputs']):
+                out = prev['outputs'][int(inp['vout'])]
+                addr, amount = out.get('address'), out.get('amount_sat')
+                total_in += amount or 0
+            inputs_detail.append({'coinbase': False, 'txid': inp.get('txid'),
+                                  'vout': inp.get('vout'), 'address': addr,
+                                  'amount_sat': amount})
+        outputs_detail = [{'address': o.get('address'),
+                           'amount_sat': o.get('amount_sat'),
+                           'type': o.get('type')}
+                          for o in tx.get('outputs', [])]
+        total_out = sum(o['amount_sat'] or 0 for o in outputs_detail)
+        fee = tx.get('fee_sat')
+        if fee is None and not coinbase and total_in:
+            fee = total_in - total_out
+        return {'txid': tx.get('txid'), 'coinbase': coinbase,
+                'fee_sat': fee or 0, 'size': tx.get('size') or tx_size(tx),
+                'inputs': inputs_detail, 'outputs': outputs_detail,
+                'total_in_sat': None if coinbase else total_in,
+                'total_out_sat': total_out,
+                'height': block['height'] if block else tx.get('height')}
+
     def get_block(self, key):
         with self.lock:
             block = None
@@ -2903,7 +2974,13 @@ class Node:
                 block = self.blocks[key]
             if not block:
                 raise CycError('找不到这个区块')
-            return {**self.block_summary(block), 'txs': block['txs']}
+            earlier = {}
+            details = []
+            for tx in block['txs']:
+                details.append(self._tx_detail(tx, block, earlier))
+                earlier[tx['txid']] = tx
+            return {**self.block_summary(block), 'txs': block['txs'],
+                    'tx_details': details}
 
     def search(self, q):
         q = (q or '').strip()
@@ -2952,6 +3029,8 @@ class Node:
             return self.chain[h]['hash']
         if method == 'getblock':
             return self.get_block(arg(0))
+        if method == 'listblocks':
+            return self.list_blocks(arg(0, 0), arg(1, 20))
         if method == 'getchaintips':
             return self.chain_tips()
         if method == 'getdifficulty':
@@ -3228,6 +3307,11 @@ def make_handler(node):
                         self._send(404, {'error': 'icon not found'})
                 elif parsed.path == '/api/state':
                     self._send(200, node.state())
+                elif parsed.path == '/api/blocks':
+                    q = parse_qs(parsed.query)
+                    self._send(200, node.list_blocks(
+                        (q.get('page') or ['0'])[0],
+                        (q.get('per_page') or ['20'])[0]))
                 elif parsed.path == '/api/block':
                     q = parse_qs(parsed.query)
                     self._send(200, node.get_block((q.get('key') or [''])[0]))
