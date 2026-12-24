@@ -66,10 +66,11 @@ def main():
     target = bytes.fromhex(job["target"])
     nonce = int(job["start"]); step = int(job["step"])
     batch = int(job.get("batch") or 50000)
+    nonce_max = int(job.get("nonce_max") or 0xFFFFFFFF)
     sha256 = hashlib.sha256; out = sys.stdout; local = 0
-    while nonce <= 0xFFFFFFFF:
+    while nonce <= nonce_max:
         batch_end = nonce + step * batch
-        while nonce < batch_end and nonce <= 0xFFFFFFFF:
+        while nonce < batch_end and nonce <= nonce_max:
             digest = sha256(sha256(prefix + str(nonce).encode() + suffix).digest()).digest()
             local += 1
             if digest <= target:
@@ -77,6 +78,9 @@ def main():
                 return 0
             nonce += step
         out.write("C %d\\n" % local); out.flush()
+    # nonce 分区扫完是正常耗尽（难度1平均43亿次≈整个2^32空间，
+    # 经常发生），发 D 让父进程换 extranonce 重启多核，别误判死亡。
+    out.write("D %d\\n" % local); out.flush()
     return 0
 if __name__ == "__main__":
     sys.exit(main())
@@ -373,6 +377,7 @@ class Node:
         self._mine_counts = []
         self._mine_base_attempts = 0
         self._mine_started = None
+        self._mine_nonce_max = 0xFFFFFFFF  # 测试可调小模拟 nonce 空间耗尽
         self.template_version = 0
         self.started_at = int(time.time())
         self._setup_datadir()
@@ -1348,8 +1353,9 @@ class Node:
         """本进程内联挖矿（threads=1 或多进程失败时降级），返回 (found_nonce, attempts)。"""
         sha256 = hashlib.sha256
         nonce, local = 0, 0
-        while nonce <= 0xffffffff and not stop_event.is_set():
-            batch_end = min(nonce + _MINE_BATCH, 0x100000000)
+        nonce_max = self._mine_nonce_max
+        while nonce <= nonce_max and not stop_event.is_set():
+            batch_end = min(nonce + _MINE_BATCH, nonce_max + 1)
             while nonce < batch_end:
                 digest = sha256(sha256(prefix + str(nonce).encode() + suffix).digest()).digest()
                 local += 1
@@ -1358,32 +1364,41 @@ class Node:
                     return nonce, local
                 nonce += 1
             counts[0] = local
+            # 内联挖矿在节点进程里跑，每 batch 让出 GIL，
+            # 保证 HTTP 界面刷新不被饿死、hashes 实时涨。
+            time.sleep(0)
             if self.height >= base_height or self.template_version != base_version:
                 break
         return None, local
 
     def _mine_subprocess(self, prefix, suffix, target_bytes, nproc, counts,
                          stop_event, base_height, base_version):
-        """subprocess.Popen 多矿工并行。返回 (found_nonce, error_detail)；
-        error_detail 非空表示子进程全死/启动失败（带 stderr 真实死因），
-        调用方据此降级单进程。正常停止/换模板时 error_detail 为 ''。"""
+        """subprocess.Popen 多矿工并行。返回 (found_nonce, error_detail, exhausted)；
+        exhausted=True 表示全部 worker 正常扫完 nonce 分区（exit 0 + D 行），
+        调用方换 extranonce 重启多核，不是故障、不报错。
+        error_detail 非空表示 worker 异常退出/启动失败/无进度（带真实死因），
+        调用方先自动重启多核，多次失败才降级单进程。
+        正常停止/换模板时 error_detail='' 且 exhausted=False。"""
         worker = _materialize_miner_worker(self.datadir)
         if not worker or not os.path.exists(worker):
-            return None, f'miner worker script not found: {worker}'
+            return None, f'miner worker script not found: {worker}', False
         env = {k: os.environ[k] for k in
                ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot')
                if k in os.environ}
         env['PYTHONDONTWRITEBYTECODE'] = '1'
         procs, readers = [], []
         stderr_lines = [[] for _ in range(nproc)]
+        done = [False] * nproc  # worker 发了 D：分区正常扫完
         found = {}
         found_lock = threading.Lock()
         def read_stdout(i, proc):
             try:
                 for line in proc.stdout:
                     parts = line.split()
-                    if len(parts) == 2 and parts[0] == 'C':
+                    if len(parts) == 2 and parts[0] in ('C', 'D'):
                         counts[i] = int(parts[1])
+                        if parts[0] == 'D':
+                            done[i] = True
                     elif len(parts) == 3 and parts[0] == 'F':
                         counts[i] = int(parts[2])
                         with found_lock:
@@ -1408,7 +1423,8 @@ class Node:
                     'prefix': base64.b64encode(prefix).decode(),
                     'suffix': base64.b64encode(suffix).decode(),
                     'target': target_bytes.hex(),
-                    'start': i, 'step': nproc, 'batch': _MINE_BATCH})
+                    'start': i, 'step': nproc, 'batch': _MINE_BATCH,
+                    'nonce_max': self._mine_nonce_max})
                 proc.stdin.write(job + '\n')
                 proc.stdin.close()
                 procs.append(proc)
@@ -1419,11 +1435,13 @@ class Node:
         except Exception:
             detail = traceback.format_exc().strip().splitlines()[-1]
             self._stop_workers(procs, readers)
-            return None, f'failed to start miner workers: {detail}'
+            return None, f'failed to start miner workers: {detail}', False
         last_progress = time.time()
         last_total = 0
-        workers_dead = False
+        abnormal = False
         no_progress = False
+        stall = 20
+        dead_since = [None] * nproc
         while True:
             if 'nonce' in found or stop_event.is_set():
                 break
@@ -1433,27 +1451,43 @@ class Node:
             if total != last_total:
                 last_total = total
                 last_progress = time.time()
-            if not any(p.poll() is None for p in procs):
-                workers_dead = 'nonce' not in found
+            now = time.time()
+            # 任一 worker 异常退出（没发 D、没找到）就立刻整组重启，
+            # 不等其余 worker 把分区扫完才发现。给 reader 0.5s
+            # 解析最后一行 F/D，避免竞态误判。
+            for i, proc in enumerate(procs):
+                if proc.poll() is not None and not done[i] and 'nonce' not in found:
+                    if dead_since[i] is None:
+                        dead_since[i] = now
+                    elif now - dead_since[i] > 0.5:
+                        abnormal = True
+            if abnormal:
                 break
-            if total == 0 and time.time() - last_progress > 20:
-                workers_dead = True
+            if not any(p.poll() is None for p in procs):
+                break
+            stall = 20 if total == 0 else 60
+            if now - last_progress > stall:
+                abnormal = True
                 no_progress = True
                 break
             time.sleep(0.05)
         self._stop_workers(procs, readers)
         if 'nonce' in found:
-            return found['nonce'], ''
-        if workers_dead and not stop_event.is_set():
-            err = [ln for lines in stderr_lines for ln in lines if ln.strip()]
-            if err:
-                detail = err[-1][:300]
-            elif no_progress:
-                detail = 'no progress from mining workers for 20s'
-            else:
-                detail = f'worker exit codes {[p.returncode for p in procs]}'
-            return None, detail
-        return None, ''
+            return found['nonce'], '', False
+        if stop_event.is_set() or self.height >= base_height \
+                or self.template_version != base_version:
+            return None, '', False
+        if all(done) and all(p.returncode == 0 for p in procs):
+            return None, '', True
+        err = [ln for lines in stderr_lines for ln in lines if ln.strip()]
+        if err:
+            detail = err[-1][:300]
+        elif no_progress:
+            detail = f'no progress from mining workers for {stall}s'
+        else:
+            detail = (f'worker exit codes {[p.returncode for p in procs]} '
+                      f'exhausted {done}')
+        return None, detail, False
 
     @staticmethod
     def _stop_workers(procs, readers):
@@ -1483,14 +1517,16 @@ class Node:
     def mine_one_block(self, miner_address, threads=1, stop_event=None, coinbase_style='p2pkh'):
         # threads 即进程数（界面 Threads 1/2/4/8）：>1 时多进程真并行，
         # =1 时本进程内联跑同一优化内循环，免进程启动开销。
-        # 多进程子进程若启动失败/全死/长时间无进度：报错记入 mine_stats['error']
-        # 并自动降级本进程挖矿，绝不静默停在 0/0。
+        # nonce 空间耗尽（worker 正常 exit 0）：换 extranonce 重启多核，不报错。
+        # worker 异常退出/无进度：自动重启多核，连续 3 次仍失败才降级
+        # 本进程挖矿并报错，绝不静默停摆。
         stop_event = stop_event or threading.Event()
         started = time.time()
         total_attempts = 0
         extranonce = 0
         nproc = max(1, int(threads))
         mp_failed = False
+        mp_failures = 0  # 连续异常次数；耗尽/成功清零，>3 才降级单进程
         while not stop_event.is_set():
             template = self.build_block_template(miner_address, extranonce=extranonce, coinbase_style=coinbase_style)
             base_height, base_version = template['height'], self.template_version
@@ -1512,16 +1548,36 @@ class Node:
             else:
                 counts = [0] * nproc
                 self._mine_counts = counts
-                found_nonce, worker_detail = self._mine_subprocess(
+                found_nonce, worker_detail, exhausted = self._mine_subprocess(
                     prefix, suffix, target_bytes, nproc, counts,
                     stop_event, base_height, base_version)
                 total_attempts += sum(counts)
+                if exhausted and found_nonce is None and not stop_event.is_set():
+                    # nonce 空间正常扫完（难度1约每块都会碰到）：
+                    # 换 extranonce 改 coinbase/merkle，重启多核继续，
+                    # 不是故障，不报错、不降级。
+                    mp_failures = 0
+                    self.mine_stats['error'] = ''
+                    self.log(f'nonce 空间耗尽（累计 {total_attempts} 次），'
+                             f'extranonce={extranonce + 1} 重启多核挖矿')
+                    extranonce += 1
+                    continue
                 if worker_detail and found_nonce is None and not stop_event.is_set():
+                    mp_failures += 1
+                    if mp_failures <= 3:
+                        self.log(f'挖矿子进程异常（第{mp_failures}次），'
+                                 f'自动重启多核: {worker_detail}')
+                        extranonce += 1
+                        stop_event.wait(min(0.5 * mp_failures, 2.0))
+                        continue
                     mp_failed = True
                     self.mine_stats['error'] = (f'mining workers died: {worker_detail}'
                                                 ' — fell back to single-process mining')
-                    self.log('挖矿子进程死亡，降级本进程挖矿: ' + worker_detail)
+                    self.log('挖矿子进程连续异常，降级本进程挖矿: ' + worker_detail)
                     continue
+                if found_nonce is not None:
+                    mp_failures = 0
+                    self.mine_stats['error'] = ''
             if stop_event.is_set():
                 return None
             if found_nonce is not None:
