@@ -32,12 +32,11 @@ Then unzip it. The package follows the Bitcoin Core layout: `CYC-Qt.app`,
 Release package: `CYC-Core-1.0.0-win64.zip` (11,753,688 bytes,
 SHA-256 `a4ae647f68afe73a7b5ac35a1ff5e81b9228359d0c69c0bcc6f39ef1ccb83536`).
 
-It is stored in this repository base64-encoded at
-[releases/CYC-Core-1.0.0-win64.zip.b64](releases/CYC-Core-1.0.0-win64.zip.b64).
-Download that file, then decode it in PowerShell:
+Download `CYC-Core-1.0.0-win64.zip` from the repository's Releases page
+(or build it from source with `python3 build_windows_package.py`), then
+verify it in PowerShell:
 
 ```powershell
-certutil -decode CYC-Core-1.0.0-win64.zip.b64 CYC-Core-1.0.0-win64.zip
 certutil -hashfile CYC-Core-1.0.0-win64.zip SHA256   # must match the SHA-256 above
 ```
 
