@@ -11,7 +11,7 @@ coinbase=补贴+手续费、区块1MB上限、MTP时间戳。
 纯 Python3 标准库。私钥只存本机 wallet.dat（权限600），绝不打印日志。
 """
 import argparse, base64, copy, hashlib, hmac, json, math, os, secrets, socket
-import multiprocessing as _mp
+import subprocess
 import sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cyc_crypto import (double_sha256, generate_privkey, privkey_to_pubkey_bytes,
                         pubkey_to_address, validate_address, address_hash160,
                         hash160, privkey_to_wif, wif_to_privkey, ecdsa_sign, ecdsa_verify,
-                        mine_worker)
+)
 
 VERSION = '1.0.0'
 USER_AGENT = '/CYC Core:1.0.0/'
@@ -48,10 +48,70 @@ KEYPOOL_SIZE = 100
 # 只是预先拼好 nonce 前后的固定字节，每轮只拼 nonce 十进制串做双 SHA-256，
 # 目标比较用 32 字节大端直接比，不再每轮 json.dumps/hex/int 转换。
 # 多进程真并行（绕开 GIL），每进程独立 nonce 步长区间。
-_MP_METHOD = os.environ.get('CYC_MP_METHOD') or ('spawn' if sys.platform == 'darwin' else (
-    'fork' if 'fork' in _mp.get_all_start_methods() else 'spawn'))
-if _MP_METHOD not in _mp.get_all_start_methods():
-    _MP_METHOD = 'spawn'
+# 多核挖矿用 subprocess.Popen 启动矿工子进程，
+# 不用 multiprocessing spawn：macOS .app 启动环境下 spawn 子进程
+# re-import __main__/unpickle 在真机上静默 exit 1（2026-12-24 实测）。
+# worker 代码内嵌在本文件，运行时写到数据目录再启动：
+# macOS App Translocation 隔离路径下 .app 内独立 worker 文件
+# 不可见（真机红字 script not found，2026-12-24 实测），
+# 不能依赖 .app/bin/lib 布局里的任何外部文件。
+# worker 只依赖标准库，sys.executable + 数据目录脚本路径启动，
+# cwd/sys.path 无关；子进程 stderr 全捕获，真实死因显示到界面红字。
+_MINER_WORKER_SRC = '''\
+import base64, hashlib, json, sys
+def main():
+    job = json.loads(sys.stdin.readline())
+    prefix = base64.b64decode(job["prefix"])
+    suffix = base64.b64decode(job["suffix"])
+    target = bytes.fromhex(job["target"])
+    nonce = int(job["start"]); step = int(job["step"])
+    batch = int(job.get("batch") or 50000)
+    sha256 = hashlib.sha256; out = sys.stdout; local = 0
+    while nonce <= 0xFFFFFFFF:
+        batch_end = nonce + step * batch
+        while nonce < batch_end and nonce <= 0xFFFFFFFF:
+            digest = sha256(sha256(prefix + str(nonce).encode() + suffix).digest()).digest()
+            local += 1
+            if digest <= target:
+                out.write("F %d %d\\n" % (nonce, local)); out.flush()
+                return 0
+            nonce += step
+        out.write("C %d\\n" % local); out.flush()
+    return 0
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+def _materialize_miner_worker(datadir):
+    """把内嵌 worker 写到数据目录（内容一致则不重写），返回脚本路径。
+    数据目录不可写时退到系统临时目录。"""
+    override = os.environ.get('CYC_MINER_WORKER')
+    if override:
+        return override
+    for base in (datadir, None):
+        try:
+            if base:
+                os.makedirs(base, exist_ok=True)
+                path = os.path.join(base, '.miner-worker.py')
+            else:
+                import tempfile
+                fd, path = tempfile.mkstemp(prefix='cyc-miner-', suffix='.py')
+                os.close(fd)
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    if f.read() == _MINER_WORKER_SRC:
+                        return path
+            except OSError:
+                pass
+            tmp = path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                f.write(_MINER_WORKER_SRC)
+            os.replace(tmp, path)
+            return path
+        except OSError:
+            continue
+    return None
+
 _MINE_BATCH = 50000
 
 def _header_prefix_suffix(block):
@@ -64,8 +124,6 @@ def _header_prefix_suffix(block):
               % (json.dumps(block['prev_hash']), block['timestamp'])).encode()
     return prefix, suffix
 
-# worker 入口在 cyc_crypto.mine_worker（可导入模块）：macOS spawn 子进程
-# 只 import cyc_crypto 即可，不重导入 __main__ 脚本；异常经 Pipe 回传。
 
 def subsidy_sat(height):
     halvings = height // HALVING_INTERVAL
@@ -1304,6 +1362,124 @@ class Node:
                 break
         return None, local
 
+    def _mine_subprocess(self, prefix, suffix, target_bytes, nproc, counts,
+                         stop_event, base_height, base_version):
+        """subprocess.Popen 多矿工并行。返回 (found_nonce, error_detail)；
+        error_detail 非空表示子进程全死/启动失败（带 stderr 真实死因），
+        调用方据此降级单进程。正常停止/换模板时 error_detail 为 ''。"""
+        worker = _materialize_miner_worker(self.datadir)
+        if not worker or not os.path.exists(worker):
+            return None, f'miner worker script not found: {worker}'
+        env = {k: os.environ[k] for k in
+               ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot')
+               if k in os.environ}
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
+        procs, readers = [], []
+        stderr_lines = [[] for _ in range(nproc)]
+        found = {}
+        found_lock = threading.Lock()
+        def read_stdout(i, proc):
+            try:
+                for line in proc.stdout:
+                    parts = line.split()
+                    if len(parts) == 2 and parts[0] == 'C':
+                        counts[i] = int(parts[1])
+                    elif len(parts) == 3 and parts[0] == 'F':
+                        counts[i] = int(parts[2])
+                        with found_lock:
+                            found.setdefault('nonce', int(parts[1]))
+            except (ValueError, OSError):
+                pass
+        def read_stderr(i, proc):
+            try:
+                for line in proc.stderr:
+                    if len(stderr_lines[i]) < 50:
+                        stderr_lines[i].append(line.rstrip())
+            except OSError:
+                pass
+        try:
+            for i in range(nproc):
+                proc = subprocess.Popen(
+                    [sys.executable, worker],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, bufsize=1,
+                    cwd=os.path.dirname(worker), env=env)
+                job = json.dumps({
+                    'prefix': base64.b64encode(prefix).decode(),
+                    'suffix': base64.b64encode(suffix).decode(),
+                    'target': target_bytes.hex(),
+                    'start': i, 'step': nproc, 'batch': _MINE_BATCH})
+                proc.stdin.write(job + '\n')
+                proc.stdin.close()
+                procs.append(proc)
+                for fn in (read_stdout, read_stderr):
+                    t = threading.Thread(target=fn, args=(i, proc), daemon=True)
+                    t.start()
+                    readers.append(t)
+        except Exception:
+            detail = traceback.format_exc().strip().splitlines()[-1]
+            self._stop_workers(procs, readers)
+            return None, f'failed to start miner workers: {detail}'
+        last_progress = time.time()
+        last_total = 0
+        workers_dead = False
+        no_progress = False
+        while True:
+            if 'nonce' in found or stop_event.is_set():
+                break
+            if self.height >= base_height or self.template_version != base_version:
+                break
+            total = sum(counts)
+            if total != last_total:
+                last_total = total
+                last_progress = time.time()
+            if not any(p.poll() is None for p in procs):
+                workers_dead = 'nonce' not in found
+                break
+            if total == 0 and time.time() - last_progress > 20:
+                workers_dead = True
+                no_progress = True
+                break
+            time.sleep(0.05)
+        self._stop_workers(procs, readers)
+        if 'nonce' in found:
+            return found['nonce'], ''
+        if workers_dead and not stop_event.is_set():
+            err = [ln for lines in stderr_lines for ln in lines if ln.strip()]
+            if err:
+                detail = err[-1][:300]
+            elif no_progress:
+                detail = 'no progress from mining workers for 20s'
+            else:
+                detail = f'worker exit codes {[p.returncode for p in procs]}'
+            return None, detail
+        return None, ''
+
+    @staticmethod
+    def _stop_workers(procs, readers):
+        for p in procs:
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                except OSError:
+                    pass
+        deadline = time.time() + 3
+        for p in procs:
+            try:
+                p.wait(timeout=max(0.0, deadline - time.time()))
+            except subprocess.TimeoutExpired:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+        for p in procs:
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+        for t in readers:
+            t.join(timeout=1)
+
     def mine_one_block(self, miner_address, threads=1, stop_event=None, coinbase_style='p2pkh'):
         # threads 即进程数（界面 Threads 1/2/4/8）：>1 时多进程真并行，
         # =1 时本进程内联跑同一优化内循环，免进程启动开销。
@@ -1334,107 +1510,18 @@ class Node:
                     base_height, base_version, counts)
                 total_attempts += local
             else:
-                from multiprocessing.connection import wait as _mp_wait
-                ctx = _mp.get_context(_MP_METHOD)
                 counts = [0] * nproc
                 self._mine_counts = counts
-                procs, conns = [], []
-                worker_error = ''
-                spawn_error = ''
-                try:
-                    for i in range(nproc):
-                        parent_conn, child_conn = ctx.Pipe(duplex=True)
-                        p = ctx.Process(target=mine_worker,
-                                        args=(prefix, suffix, target_bytes, i, nproc,
-                                              child_conn, _MINE_BATCH),
-                                        daemon=True)
-                        p.start()
-                        child_conn.close()
-                        procs.append(p)
-                        conns.append(parent_conn)
-                except Exception:
-                    spawn_error = traceback.format_exc()
-                if spawn_error:
-                    for c in conns:
-                        try: c.close()
-                        except Exception: pass
+                found_nonce, worker_detail = self._mine_subprocess(
+                    prefix, suffix, target_bytes, nproc, counts,
+                    stop_event, base_height, base_version)
+                total_attempts += sum(counts)
+                if worker_detail and found_nonce is None and not stop_event.is_set():
                     mp_failed = True
-                    msg = f'mining workers failed to start ({_MP_METHOD}): ' + spawn_error.strip().splitlines()[-1]
-                    self.mine_stats['error'] = msg + ' — fell back to single-process mining'
-                    self.log('挖矿子进程启动失败，降级本进程挖矿: ' + spawn_error)
-                    continue
-                last_progress = time.time()
-                workers_dead = False
-                try:
-                    while found_nonce is None:
-                        ready = _mp_wait(conns, timeout=0.1)
-                        for c in ready:
-                            try:
-                                while c.poll():
-                                    msg = c.recv()
-                                    if msg[0] == 'found':
-                                        found_nonce = msg[1]
-                                        counts[conns.index(c)] = msg[2]
-                                        last_progress = time.time()
-                                    elif msg[0] == 'error':
-                                        worker_error = msg[1]
-                                    else:
-                                        counts[conns.index(c)] = msg[1]
-                                        last_progress = time.time()
-                            except (EOFError, OSError):
-                                pass
-                        if found_nonce is not None or stop_event.is_set():
-                            break
-                        if self.height >= base_height or self.template_version != base_version:
-                            break
-                        if not any(p.is_alive() for p in procs):
-                            workers_dead = True
-                            break
-                        if sum(counts) == 0 and time.time() - last_progress > 20:
-                            workers_dead = True
-                            worker_error = worker_error or 'no progress from mining workers for 20s'
-                            break
-                finally:
-                    for c in conns:
-                        try:
-                            c.send('stop')
-                        except (BrokenPipeError, OSError):
-                            pass
-                    deadline = time.time() + 3
-                    for p in procs:
-                        p.join(max(0.0, deadline - time.time()))
-                    for p in procs:
-                        if p.is_alive():
-                            p.terminate()
-                    for p in procs:
-                        p.join()
-                    for c in conns:
-                        try:
-                            while c.poll():
-                                msg = c.recv()
-                                if msg[0] == 'found':
-                                    counts[conns.index(c)] = msg[2]
-                                    if found_nonce is None and not stop_event.is_set():
-                                        found_nonce = msg[1]
-                                elif msg[0] == 'error':
-                                    worker_error = msg[1]
-                                else:
-                                    counts[conns.index(c)] = msg[1]
-                        except (EOFError, OSError):
-                            pass
-                        c.close()
-                    total_attempts += sum(counts)
-                if workers_dead and found_nonce is None and not stop_event.is_set():
-                    exitcodes = [p.exitcode for p in procs]
-                    detail = (worker_error.strip().splitlines()[-1]
-                              if worker_error.strip() else f'worker exit codes {exitcodes}')
-                    mp_failed = True
-                    self.mine_stats['error'] = (f'mining workers died ({_MP_METHOD}): {detail}'
+                    self.mine_stats['error'] = (f'mining workers died: {worker_detail}'
                                                 ' — fell back to single-process mining')
-                    self.log('挖矿子进程死亡，降级本进程挖矿: ' + (worker_error or str(exitcodes)))
+                    self.log('挖矿子进程死亡，降级本进程挖矿: ' + worker_detail)
                     continue
-                if sum(counts) > 0 and not self.mine_stats.get('error'):
-                    pass
             if stop_event.is_set():
                 return None
             if found_nonce is not None:
@@ -2023,14 +2110,35 @@ class Node:
         os._exit(0)
 
 # ---------- HTTP / Web UI ----------
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(os.path.abspath(__file__)))
+
+def _file_candidates(name):
+    # 覆盖全部启动布局：.app/Contents/MacOS、lib/cyc、bin、源码目录、
+    # 旧文件夹合并解压（MacOS 里缺文件时回退到包根 lib/cyc）
+    roots = [HERE,
+             os.path.join(HERE, '..', 'Resources'),
+             os.path.join(HERE, '..', '..', '..', 'lib', 'cyc'),
+             os.path.join(HERE, '..', '..', 'lib', 'cyc'),
+             os.path.join(HERE, '..', 'lib', 'cyc'),
+             os.path.join(HERE, '..', '..', '..'),
+             os.path.join(HERE, '..', '..'),
+             os.path.join(HERE, '..')]
+    argv0 = os.path.dirname(os.path.realpath(os.path.abspath(sys.argv[0]))) \
+        if sys.argv and sys.argv[0] else ''
+    if argv0:
+        roots += [argv0, os.path.join(argv0, '..', 'lib', 'cyc'),
+                  os.path.join(argv0, '..', '..', '..', 'lib', 'cyc')]
+    seen, out = set(), []
+    for r in roots:
+        p = os.path.normpath(os.path.join(r, name))
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
 
 def _find_file(name):
-    for cand in (os.path.join(HERE, name),
-                 os.path.join(HERE, '..', 'Resources', name),
-                 os.path.join(HERE, '..', 'lib', 'cyc', name),
-                 os.path.join(HERE, '..', name)):
-        if os.path.exists(cand):
+    for cand in _file_candidates(name):
+        if os.path.isfile(cand):
             return cand
     return None
 
@@ -2068,7 +2176,21 @@ def make_handler(node):
                         with open(ui, 'rb') as f:
                             self._send(200, f.read(), 'text/html; charset=utf-8')
                     else:
-                        self._send(200, '<h1>CYC Core 运行中</h1>', 'text/html; charset=utf-8')
+                        searched = '<br>'.join(_file_candidates('ui.html'))
+                        self._send(500,
+                            '<h1>CYC Core 界面文件缺失</h1>'
+                            '<p>节点在运行，但找不到界面文件 <b>ui.html</b>，'
+                            '所以打不开钱包界面。这通常是解压时和旧文件夹合并、'
+                            '或旧节点进程还占着端口导致的。</p>'
+                            '<p><b>怎么恢复：</b></p><ol>'
+                            '<li>打开「活动监视器」，搜索 Python，选中后点 ✕ 退出'
+                            '（把旧节点停掉）</li>'
+                            '<li>把桌面上解压出来的 CYC 文件夹整个删掉，'
+                            '不要和旧文件夹合并</li>'
+                            '<li>重新双击 zip 解压，再打开里面的 CYC-Qt</li></ol>'
+                            '<p>钱包和链数据不在这个文件夹里，删掉不会丢币。</p>'
+                            f'<p style="color:#888;font-size:12px">已查找路径：<br>{searched}</p>',
+                            'text/html; charset=utf-8')
                 elif parsed.path == '/icon.png':
                     icon = _find_file('cyc-coin.png') or _find_file('cyc-icon.png')
                     if icon:
@@ -2277,7 +2399,7 @@ def main(argv=None):
             time.sleep(0.8)
             try:
                 import webbrowser
-                webbrowser.open(f'http://127.0.0.1:{rpcport}/')
+                webbrowser.open(f'http://127.0.0.1:{rpcport}/?v={int(time.time())}')
             except Exception:
                 pass
         threading.Thread(target=_open, daemon=True).start()

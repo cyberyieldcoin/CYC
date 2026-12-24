@@ -11,8 +11,8 @@ Whitepaper: [doc/whitepaper.md](doc/whitepaper.md)
 
 ## Download (macOS, Apple Silicon)
 
-Release package: `CYC-Core-1.0.0-arm64-apple-darwin.zip` (604,224 bytes,
-SHA-256 `76e8dc5c17e43eca384a8d856c028f9dcfb30b25858de21e7c5570480ba6bcdc`).
+Release package: `CYC-Core-1.0.0-arm64-apple-darwin.zip` (611,671 bytes,
+SHA-256 `c697c91593794b1f6e16b1b554e6089a70a14fdfb864f06100bdaf9f3e9dd207`).
 
 It is stored in this repository base64-encoded at
 [releases/CYC-Core-1.0.0-arm64-apple-darwin.zip.b64](releases/CYC-Core-1.0.0-arm64-apple-darwin.zip.b64).
