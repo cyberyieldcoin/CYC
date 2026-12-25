@@ -105,6 +105,16 @@ official Microsoft.Web.WebView2 NuGet package placed in
 `src/third_party/webview2/` (see the README there; the build verifies
 its SHA-256).
 
+## Chat relay (miners wanted)
+
+CYC wallets can chat end-to-end encrypted through miner-run relays —
+messages stay off-chain and relays only store ciphertext. The public
+relay network currently has one relay; miners and node operators can
+join it with a single Python file and no dependencies. See
+[chat-relay/](chat-relay/README.md) for how to run one. Running a
+relay earns nothing; it is a voluntary contribution, like running a
+node.
+
 ## Wallet safety
 
 The wallet is unencrypted, as in Satoshi's original design. Back up

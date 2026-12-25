@@ -1,0 +1,31 @@
+[Unit]
+Description=CYC Chat Relay v2 (E2E-encrypted chat relay, ciphertext only, peer gossip)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cyc-relay
+Group=cyc-relay
+WorkingDirectory=/opt/cyc-chat-relay
+# --- Join the relay network: uncomment and set your own values ---
+# Peers to push to / pull from (seed relay shown):
+#Environment=CYC_RELAY_PEERS=43.136.33.228:28334
+# This relay's own public address, advertised to peers and wallets:
+#Environment=CYC_RELAY_PUBLIC=YOUR_PUBLIC_IP:28334
+ExecStart=/usr/bin/python3 /opt/cyc-chat-relay/relay.py --host 0.0.0.0 --port 28334 --db /var/lib/cyc-chat-relay/relay.db
+Restart=always
+RestartSec=3
+StateDirectory=cyc-relay
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cyc-chat-relay
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
