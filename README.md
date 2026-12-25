@@ -16,25 +16,25 @@ bar) titled `CYC Core - <wallet name>`. Closing the window stops the node.
 
 | Platform | Package | Size | SHA-256 |
 | --- | --- | --- | --- |
-| macOS (Apple Silicon) | `CYC-Core-1.0.5-arm64-apple-darwin.zip` | 736,034 bytes | `ee3e2da61e2bdccd3d16a3741a21187897ed845a454177b27e2b97118ca2dde9` |
-| Windows (64-bit) | `CYC-Core-1.0.5-win64.zip` | 7,843,445 bytes | `4132efbae806fb2cad1d4d053e1abd68df4210f19eab356fa33c54fa8b88fe49` |
-| Linux (x86_64) | `CYC-Core-1.0.5-x86_64-linux-gnu.tar.gz` | 214,515 bytes | `dbd541e01489e5eb4238145d60eb255379d57df78c7a4612b3a2af1ebe2df413` |
+| macOS (Apple Silicon) | `CYC-Core-1.0.11-arm64-apple-darwin.zip` | 772,494 bytes | `615652121052506b631b05ec777c2716ae891b88d3f00da75e046c4f09eccfc0` |
+| Windows (64-bit) | `CYC-Core-1.0.11-win64.zip` | 7,860,608 bytes | `e07e08169ba77989c30eb24c082f18b3ab247f808cea6d0d0f80e8e0bf1b66c5` |
+| Linux (x86_64) | `CYC-Core-1.0.11-x86_64-linux-gnu.tar.gz` | 231,619 bytes | `7525b443a088eecc3040ac80ce198dbe61faf4612f6f7a482b4a0792b1999735` |
 
-All three 1.0.5 packages are stored in this repository base64-encoded
+All three 1.0.11 packages are stored in this repository base64-encoded
 under `releases/`. Decode and verify the SHA-256 above before use:
 
 ```sh
 # macOS (use base64 -D) / Linux (use base64 -d)
-base64 -D -i releases/CYC-Core-1.0.5-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.5-arm64-apple-darwin.zip
-base64 -d releases/CYC-Core-1.0.5-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.5-x86_64-linux-gnu.tar.gz
+base64 -D -i releases/CYC-Core-1.0.11-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.11-arm64-apple-darwin.zip
+base64 -d releases/CYC-Core-1.0.11-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.11-x86_64-linux-gnu.tar.gz
 ```
 
 The Windows package is split into parts; reassemble it in PowerShell:
 
 ```powershell
-$b64 = (Get-Content releases\CYC-Core-1.0.5-win64.zip.b64.part* -Raw) -replace '\s',''
-[IO.File]::WriteAllBytes('CYC-Core-1.0.5-win64.zip', [Convert]::FromBase64String($b64))
-Get-FileHash CYC-Core-1.0.5-win64.zip -Algorithm SHA256
+$b64 = (Get-Content releases\CYC-Core-1.0.11-win64.zip.b64.part* -Raw) -replace '\s',''
+[IO.File]::WriteAllBytes('CYC-Core-1.0.11-win64.zip', [Convert]::FromBase64String($b64))
+Get-FileHash CYC-Core-1.0.11-win64.zip -Algorithm SHA256
 ```
 
 ### macOS
@@ -57,7 +57,7 @@ Get-FileHash CYC-Core-1.0.5-win64.zip -Algorithm SHA256
 
 ### Linux
 
-1. `tar xzf CYC-Core-1.0.5-x86_64-linux-gnu.tar.gz`, then run
+1. `tar xzf CYC-Core-1.0.11-x86_64-linux-gnu.tar.gz`, then run
    `bin/cyc-qt`.
 2. Needs Python 3.10+ and GTK/WebKitGTK:
    `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1`
