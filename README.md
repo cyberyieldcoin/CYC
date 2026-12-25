@@ -55,6 +55,26 @@ source).
    If they are missing the app prints these package names and exits.
 3. Data directory is `~/.cyc`.
 
+### Android — Cyc Pay 1.6.0 (no-chat edition)
+
+Light wallet for Android: balance, send, receive, transaction history and
+private-key backup/import. No chat. Six languages (中文 / English / 日本語 /
+한국어 / Español / Русский). Private keys stay on the phone; the app syncs
+from the seed node.
+
+The APK is stored base64-encoded in split parts under
+`releases/cyc-pay-android/`. Reassemble and verify before installing:
+
+```sh
+cat releases/cyc-pay-android/Cyc-Pay-NoChat-1.6.0.apk.b64.part* | base64 -d > Cyc-Pay-NoChat-1.6.0.apk
+sha256sum Cyc-Pay-NoChat-1.6.0.apk
+# 107e77c0a985fdd005485fc2fd32154db4bc1df8060e68af9acce094b62c0c00
+```
+
+Then copy the APK to the phone and install it (allow installs from your
+file manager when Android asks). Upgrading over an older Cyc Pay keeps the
+wallet.
+
 ## Mine
 
 Open **Settings → Mining…**, choose the device (CPU, GPU, or CPU+GPU) and
