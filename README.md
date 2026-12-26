@@ -18,17 +18,20 @@ bar) titled `CYC Core - <wallet name>`. Closing the window stops the node.
 | --- | --- | --- | --- |
 | macOS (Apple Silicon) | `CYC-Core-1.0.15-arm64-apple-darwin.zip` | 797,334 bytes | `600cc391fbbb8238b127a8ed5a7cae444fa36c83d5ead9a10830d1f954ccf876` |
 | Windows (64-bit) | `CYC-Core-1.0.21-win64.zip` | 7,907,453 bytes | `cb50ebfa69eb6a3e765f81b6db549804798402fe7f135c3c1abf6d3fad062d2c` |
-| Linux (x86_64) | `CYC-Core-1.0.11-x86_64-linux-gnu.tar.gz` | 231,619 bytes | `7525b443a088eecc3040ac80ce198dbe61faf4612f6f7a482b4a0792b1999735` |
+| Linux (x86_64, .deb) | `cyc-core_1.0.24_amd64.deb` | 310,794 bytes | `578fb3ec7131ef29986810317e70590d78333de03014e5f6a517cd71edef29d7` |
+| Linux (x86_64, tar.gz) | `CYC-Core-1.0.24-x86_64-linux-gnu.tar.gz` | 251,735 bytes | `15acd141d678282c4ac87726001ab7f806d4c083a67358cce874a8269e636f44` |
 
 Package versions differ per platform: Windows is 1.0.21, macOS is
-1.0.15, and Linux is still 1.0.11 and has **not been tested on real
-Linux hardware yet**. All packages are stored in this repository
+1.0.15, and Linux is 1.0.24. The Linux build was verified on real
+Ubuntu hardware: it synced to block 997 and GPU-mined at about
+262.95 MH/s on an Intel Arc 140T. All packages are stored in this repository
 base64-encoded under `releases/`. Decode and verify the SHA-256 above before use:
 
 ```sh
 # macOS (use base64 -D) / Linux (use base64 -d)
 base64 -D -i releases/CYC-Core-1.0.15-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.15-arm64-apple-darwin.zip
-base64 -d releases/CYC-Core-1.0.11-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.11-x86_64-linux-gnu.tar.gz
+base64 -d releases/cyc-core_1.0.24_amd64.deb.b64 > cyc-core_1.0.24_amd64.deb
+base64 -d releases/CYC-Core-1.0.24-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.24-x86_64-linux-gnu.tar.gz
 ```
 
 The Windows package is split into parts; reassemble it in PowerShell:
@@ -57,16 +60,35 @@ Get-FileHash CYC-Core-1.0.21-win64.zip -Algorithm SHA256
    No Python installation is needed (a trimmed official python.org
    embeddable Python 3.13.17 is bundled).
 
-### Linux (1.0.11, not yet tested on real hardware)
+### Linux (1.0.24)
 
-1. `tar xzf CYC-Core-1.0.11-x86_64-linux-gnu.tar.gz`, then run
-   `bin/cyc-qt`.
-2. Needs Python 3.10+ and GTK/WebKitGTK:
-   `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1`
-   (Fedora: `python3-gobject gtk3 webkit2gtk4.1`;
-   Arch: `python-gobject gtk3 webkit2gtk-4.1`).
-   If they are missing the app prints these package names and exits.
-3. Data directory is `~/.cyc`.
+Recommended on Debian/Ubuntu: decode the `.deb` as above, then
+**double-click `cyc-core_1.0.24_amd64.deb`** and click Install. It
+installs to `/opt/cyc-core`, adds a **CYC Core** desktop icon, and
+declares its dependencies (Python 3.10+, GTK/WebKitGTK, and the
+OpenCL runtime `ocl-icd-libopencl1` + `intel-opencl-icd` for Intel
+GPU mining). Then click the desktop icon to open the wallet — no
+terminal needed. Upgrading over an older CYC Core keeps your wallet
+(data directory `~/.cyc` is never removed by uninstall).
+
+If the Software app does not pull in the OpenCL dependencies and
+**Settings → Mining** shows "No GPU available / OpenCL runtime not
+found", install them once with:
+
+```sh
+sudo apt install ocl-icd-libopencl1 intel-opencl-icd
+```
+
+then close and reopen the wallet; the GPU should become selectable.
+
+Tarball alternative (any distro): `tar xzf
+CYC-Core-1.0.24-x86_64-linux-gnu.tar.gz`, then run `bin/cyc-qt`.
+Needs Python 3.10+ and GTK/WebKitGTK:
+`sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1`
+(Fedora: `python3-gobject gtk3 webkit2gtk4.1`;
+Arch: `python-gobject gtk3 webkit2gtk-4.1`).
+If they are missing the app prints these package names and exits.
+Data directory is `~/.cyc`.
 
 ### Android — Cyc Pay 1.6.0 (no-chat edition)
 
