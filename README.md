@@ -16,30 +16,30 @@ bar) titled `CYC Core - <wallet name>`. Closing the window stops the node.
 
 | Platform | Package | Size | SHA-256 |
 | --- | --- | --- | --- |
-| macOS (Apple Silicon) | `CYC-Core-1.0.15-arm64-apple-darwin.zip` | 797,334 bytes | `600cc391fbbb8238b127a8ed5a7cae444fa36c83d5ead9a10830d1f954ccf876` |
-| Windows (64-bit) | `CYC-Core-1.0.21-win64.zip` | 7,907,453 bytes | `cb50ebfa69eb6a3e765f81b6db549804798402fe7f135c3c1abf6d3fad062d2c` |
-| Linux (x86_64, .deb) | `cyc-core_1.0.24_amd64.deb` | 310,794 bytes | `578fb3ec7131ef29986810317e70590d78333de03014e5f6a517cd71edef29d7` |
-| Linux (x86_64, tar.gz) | `CYC-Core-1.0.24-x86_64-linux-gnu.tar.gz` | 251,735 bytes | `15acd141d678282c4ac87726001ab7f806d4c083a67358cce874a8269e636f44` |
+| macOS (Apple Silicon) | `CYC-Core-1.0.25-arm64-apple-darwin.zip` | 818,549 bytes | `f7dada1c2934b0584ef81e8d34d5d7b9c1c1131467a4fb76996eb4ef231f3fbd` |
+| Windows (64-bit) | `CYC-Core-1.0.25-win64.zip` | 7,911,166 bytes | `5af4390b8d183efe6ace0ef10b66d64dacc89d2620444566bb0c1b3ea4c334ac` |
+| Linux (x86_64, .deb) | `cyc-core_1.0.25_amd64.deb` | 491,676 bytes | `aa856353bbb2c7b5ab1e93145faf28eecde46909a4a63c9b2e4d8f334d3208d0` |
+| Linux (x86_64, tar.gz) | `CYC-Core-1.0.25-x86_64-linux-gnu.tar.gz` | 493,501 bytes | `ca50bf29243fa4d5988ac408a23db2f4e6d1d7457a29e5541b73f01b0fa6d936` |
 
-Package versions differ per platform: Windows is 1.0.21, macOS is
-1.0.15, and Linux is 1.0.24. The Linux build was verified on real
-Ubuntu hardware: it synced to block 997 and GPU-mined at about
-262.95 MH/s on an Intel Arc 140T. All packages are stored in this repository
+All platforms are version 1.0.25. This release lets miners pack
+cyc-20 swap (flash-redeem) inscriptions without the 50 CYC
+inscription fee, and inscription fees are collected by the swap
+pool address. All packages are stored in this repository
 base64-encoded under `releases/`. Decode and verify the SHA-256 above before use:
 
 ```sh
 # macOS (use base64 -D) / Linux (use base64 -d)
-base64 -D -i releases/CYC-Core-1.0.15-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.15-arm64-apple-darwin.zip
-base64 -d releases/cyc-core_1.0.24_amd64.deb.b64 > cyc-core_1.0.24_amd64.deb
-base64 -d releases/CYC-Core-1.0.24-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.24-x86_64-linux-gnu.tar.gz
+base64 -D -i releases/CYC-Core-1.0.25-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.25-arm64-apple-darwin.zip
+base64 -d releases/cyc-core_1.0.25_amd64.deb.b64 > cyc-core_1.0.25_amd64.deb
+base64 -d releases/CYC-Core-1.0.25-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.25-x86_64-linux-gnu.tar.gz
 ```
 
 The Windows package is split into parts; reassemble it in PowerShell:
 
 ```powershell
-$b64 = (Get-Content releases\CYC-Core-1.0.21-win64.zip.b64.part* -Raw) -replace '\s',''
-[IO.File]::WriteAllBytes('CYC-Core-1.0.21-win64.zip', [Convert]::FromBase64String($b64))
-Get-FileHash CYC-Core-1.0.21-win64.zip -Algorithm SHA256
+$b64 = (Get-Content releases\CYC-Core-1.0.25-win64.zip.b64.part* -Raw) -replace '\s',''
+[IO.File]::WriteAllBytes('CYC-Core-1.0.25-win64.zip', [Convert]::FromBase64String($b64))
+Get-FileHash CYC-Core-1.0.25-win64.zip -Algorithm SHA256
 ```
 
 ### macOS
@@ -60,10 +60,10 @@ Get-FileHash CYC-Core-1.0.21-win64.zip -Algorithm SHA256
    No Python installation is needed (a trimmed official python.org
    embeddable Python 3.13.17 is bundled).
 
-### Linux (1.0.24)
+### Linux (1.0.25)
 
 Recommended on Debian/Ubuntu: decode the `.deb` as above, then
-**double-click `cyc-core_1.0.24_amd64.deb`** and click Install. It
+**double-click `cyc-core_1.0.25_amd64.deb`** and click Install. It
 installs to `/opt/cyc-core`, adds a **CYC Core** desktop icon, and
 declares its dependencies (Python 3.10+, GTK/WebKitGTK, and the
 OpenCL runtime `ocl-icd-libopencl1` + `intel-opencl-icd` for Intel
@@ -82,7 +82,7 @@ sudo apt install ocl-icd-libopencl1 intel-opencl-icd
 then close and reopen the wallet; the GPU should become selectable.
 
 Tarball alternative (any distro): `tar xzf
-CYC-Core-1.0.24-x86_64-linux-gnu.tar.gz`, then run `bin/cyc-qt`.
+CYC-Core-1.0.25-x86_64-linux-gnu.tar.gz`, then run `bin/cyc-qt`.
 Needs Python 3.10+ and GTK/WebKitGTK:
 `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1`
 (Fedora: `python3-gobject gtk3 webkit2gtk4.1`;
