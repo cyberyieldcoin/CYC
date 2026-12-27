@@ -179,8 +179,8 @@ a{color:#1a5fb4}
     <option value="cpu" selected>CPU</option>
     <option value="gpu">GPU</option>
     <option value="cpu+gpu">CPU+GPU</option></select>
-   <label style="width:auto">GPU:</label>
-   <select id="m-gpu"><option value="0">Detecting GPU…</option></select></div>
+   <label style="width:auto">GPUs:</label>
+   <span id="m-gpu">Detecting GPU…</span></div>
   <div class="hint" id="m-gpu-note">Detecting GPU…</div>
   <div class="row"><label>Threads:</label>
    <select id="m-threads" style="flex:0 0 120px"><option>1</option><option>2</option><option>4</option><option>8</option></select>
@@ -255,7 +255,7 @@ a{color:#1a5fb4}
  Never show or send a private key to anyone.</p>
  <fieldset><legend>Import Private Key (WIF)</legend>
   <div class="form">
-   <div class="row"><label>WIF:</label><input type="text" id="k-wif" class="mono"></div>
+   <div class="row"><label>WIF:</label><input type="password" id="k-wif" class="mono" autocomplete="off"></div>
    <div class="row"><label>Label:</label><input type="text" id="k-wif-label" value="Imported">
    <button class="btn primary" onclick="importWif()">Import</button></div>
   </div>
@@ -282,7 +282,7 @@ const SAT=100000000,$=id=>document.getElementById(id);
 const fmt=s=>(s/SAT).toFixed(8)+' CYC';
 const fmtSigned=s=>(s>=0?'+':'')+(s/SAT).toFixed(8)+' CYC';
 const short=h=>h?h.slice(0,16)+'…':'';
-const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let STATE=null;
 function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',5000)}
 async function api(path,data){
@@ -332,6 +332,29 @@ async function loadBlocks(page){
        '<h2 style="margin-top:18px">Fork blocks</h2>'+blockTable(STATE.fork_blocks):'');
   }catch(e){toast('Error: '+e.message)}
 }
+function opReturnHtml(info){
+  // OP_RETURN 留言/铭文：文字一律 esc 转义防 XSS；图片只认服务端校验过的
+  // data:image/(jpeg|png);base64 前缀，显示尺寸受限（内容本身 ≤60000 字节）。
+  if(!info)return '<b>OP_RETURN</b>';
+  if(info.kind==='message'){
+    return '<b>Message (OP_RETURN)</b>'+(info.message!=null?
+      '<div style="white-space:pre-wrap;word-break:break-word">'+esc(info.message)+'</div>':
+      '<br>('+(info.payload_size||0)+' bytes, binary)');
+  }
+  if(info.kind==='inscription'){
+    if(info.invalid)return '<b>Inscription</b><br>'+esc(info.invalid);
+    if(info.inscription_type==='text')
+      return '<b>Inscription (text)</b><div style="white-space:pre-wrap;word-break:break-word">'+
+        esc(info.inscription_text)+'</div>';
+    const src=String(info.inscription_image||'');
+    if(src.match(/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/))
+      return '<b>Inscription ('+esc(info.inscription_type)+', '+
+        (info.content_size||0)+' bytes)</b><br><img src="'+src+
+        '" alt="inscription image" style="max-width:320px;max-height:320px">';
+    return '<b>Inscription ('+esc(info.inscription_type||'unknown')+')</b>';
+  }
+  return '<b>OP_RETURN</b> ('+(info.payload_size||0)+' bytes)';
+}
 function txDetailTable(details){
   if(!details||!details.length)return '';
   return '<h2 style="margin-top:18px">Transactions in this block ('+details.length+')</h2>'+
@@ -340,8 +363,9 @@ function txDetailTable(details){
      const from=t.coinbase?'<b>Coinbase</b> (new coins)':
        t.inputs.map(i=>'<span class="mono">'+esc(i.address||'(unknown)')+'</span>'+
          (i.amount_sat!=null?'<br>'+fmt(i.amount_sat):'')).join('<br>');
-     const to=t.outputs.map(o=>'<span class="mono">'+esc(o.address||'(no address)')+
-       '</span><br>'+fmt(o.amount_sat)).join('<br>');
+     const to=t.outputs.map(o=>(o.type==='op_return'?opReturnHtml(o.op_return):
+       '<span class="mono">'+esc(o.address||'(no address)')+
+       '</span><br>'+fmt(o.amount_sat))).join('<br>');
      return '<tr><td class="mono">'+esc(t.txid)+(t.coinbase?'<br><b>coinbase</b>':'')+
        '</td><td>'+from+'</td><td>'+to+'</td><td>'+fmt(t.total_out_sat)+
        '</td><td>'+fmt(t.fee_sat)+'</td></tr>';
@@ -360,8 +384,8 @@ function renderBlockDetail(r){
 function blockTable(blocks){
   if(!blocks.length)return '<p style="color:#666">No blocks.</p>';
   return '<table class="grid"><tr><th>Height</th><th>Hash</th><th>Subsidy</th><th>Fees</th><th>Miner total</th><th>Txs</th><th>Size (bytes)</th><th>Time</th></tr>'+
-   blocks.map(b=>'<tr><td><a href="#" onclick="showBlock(\''+b.hash+'\');return false">#'+b.height+'</a></td>'+
-   '<td class="mono">'+short(b.hash)+'</td><td>'+fmt(b.subsidy_sat)+'</td><td>'+fmt(b.fees_sat)+'</td>'+
+   blocks.map(b=>'<tr><td><a href="#" onclick="showBlock(\''+esc(b.hash)+'\');return false">#'+b.height+'</a></td>'+
+   '<td class="mono">'+esc(short(b.hash))+'</td><td>'+fmt(b.subsidy_sat)+'</td><td>'+fmt(b.fees_sat)+'</td>'+
    '<td>'+fmt(b.reward_sat)+'</td><td>'+b.tx_count+'</td><td>'+(b.size||0).toLocaleString()+'</td>'+
    '<td>'+new Date(b.timestamp*1000).toLocaleString()+'</td></tr>').join('')+'</table>';
 }
@@ -378,38 +402,51 @@ function updateThreadOptions(cpuCount){
   threadOptionsKey=key;
 }
 let gpuOptionsKey='';
-function updateGpuOptions(gpu){
-  const sel=$('m-gpu'),dev=$('m-device'),note=$('m-gpu-note');
-  if(!sel||!dev||!note)return;
+function selectedGpuIndices(){
+  return [...document.querySelectorAll('.m-gpu-check:checked')]
+    .map(c=>+c.value);
+}
+function updateGpuOptions(gpu,liveGpus){
+  const box=$('m-gpu'),dev=$('m-device'),note=$('m-gpu-note');
+  if(!box||!dev||!note)return;
   gpu=gpu||{available:false,devices:[],reason:'Detecting GPU…',detecting:true};
   const devices=gpu.devices||[];
   const key=JSON.stringify([gpu.available,!!gpu.detecting,gpu.reason||'',
     devices.map(d=>[d.index,d.name])]);
   if(key!==gpuOptionsKey){
+    // 设备列表变化才重建勾选框（默认全选），刷新时保留用户勾选。
+    const prevChecked=new Set(selectedGpuIndices().map(String));
+    const hadBoxes=!!document.querySelector('.m-gpu-check');
     gpuOptionsKey=key;
-    const cur=sel.value;
     if(devices.length){
-      sel.innerHTML=devices.map(d=>'<option value="'+d.index+'">'+
-        esc(d.name)+'</option>').join('');
-      sel.disabled=false;
-      if(devices.some(d=>String(d.index)===cur))sel.value=cur;
+      box.innerHTML=devices.map(d=>
+        '<label style="width:auto;display:inline-flex;align-items:center;gap:4px;margin-right:14px">'+
+        '<input type="checkbox" class="m-gpu-check" value="'+d.index+'"'+
+        ((!hadBoxes||prevChecked.has(String(d.index)))?' checked':'')+'> '+
+        esc(d.name)+' <span class="when" id="m-gpu-rate-'+d.index+'"></span></label>'
+      ).join('');
     }else{
-      sel.innerHTML='<option value="0">'+
-        (gpu.detecting?'Detecting GPU…':'No GPU available')+'</option>';
-      sel.disabled=true;
+      box.textContent=gpu.detecting?'Detecting GPU…':'No GPU available';
     }
     // 无显卡/驱动不支持：GPU 选项禁用并明说原因，不假装可用；
     // 若已选中 GPU 再变不可用，保留选择，点 Start 由节点明确报错。
     const gpuUsable=!!gpu.available||!!gpu.detecting;
     [...dev.options].forEach(o=>{if(o.value!=='cpu')o.disabled=!gpuUsable});
     note.textContent=gpu.available?
-      'GPU mining uses the selected graphics device ('+
+      'GPU mining uses every checked graphics device at the same time ('+
         (gpu.backend==='metal'?'Metal':'OpenCL')+
         '). Threads apply to the CPU part. Hashes counted are real GPU attempts.'+
         (gpu.backend==='metal'?' First GPU start may compile the Metal helper.':'')
       :(gpu.reason||'GPU mining unavailable on this computer.');
     note.style.color=gpu.available?'':'#b00020';
   }
+  // 逐卡实时算力/失败原因只更新文字，不重建勾选框以免丢勾选。
+  (liveGpus||[]).forEach(g=>{
+    const el=$('m-gpu-rate-'+g.index);if(!el)return;
+    el.textContent=g.error?('— failed: '+g.error):
+      (g.hashrate?('— '+g.hashrate.toLocaleString()+' hashes/sec'):'');
+    el.style.color=g.error?'#b00020':'';
+  });
 }
 async function refresh(){
   try{
@@ -440,9 +477,9 @@ async function refresh(){
     $('r-list').innerHTML='<table class="grid"><tr><th>Label</th><th>Address</th><th>Balance</th><th></th></tr>'+
       s.addresses.map(a=>'<tr><td>'+esc(a.label||'(no label)')+(a.change?' <span style="color:#999">(change)</span>':'')+
       '</td><td class="mono">'+a.address+'</td><td>'+fmt(a.balance.total_sat)+'</td>'+
-      '<td><button class="smallbtn" onclick="copyText(\''+a.address+'\')">Copy</button>'+
-      '<button class="smallbtn" onclick="setLabel(\''+a.address+'\')">Label…</button>'+
-      '<button class="smallbtn" onclick="revealKey(\''+a.address+'\')">Private Key…</button></td></tr>').join('')+'</table>';
+      '<td><button class="smallbtn" onclick="copyText(\''+esc(a.address)+'\')">Copy</button>'+
+      '<button class="smallbtn" onclick="setLabel(\''+esc(a.address)+'\')">Label…</button>'+
+      '<button class="smallbtn" onclick="revealKey(\''+esc(a.address)+'\')">Private Key…</button></td></tr>').join('')+'</table>';
     $('t-list').innerHTML=s.transactions.length?
       '<table class="grid"><tr><th>Date</th><th>Type</th><th>Label</th><th>Amount</th></tr>'+
       s.transactions.map(t=>'<tr><td>'+new Date(t.timestamp*1000).toLocaleString()+'</td><td>'+txType(t)+
@@ -489,7 +526,7 @@ async function refresh(){
       s.expected_hashes.toLocaleString()+' · next retarget at block '+s.next_retarget_height.toLocaleString();
     $('m-reward').textContent='Next block reward = subsidy '+fmt(s.subsidy_sat)+' + mempool fees '+fmt(s.mempool_fees_sat);
     updateThreadOptions(s.cpu_count);
-    updateGpuOptions(s.gpu);
+    updateGpuOptions(s.gpu,s.mine_stats.gpus);
     $('m-device-state').textContent=s.mining?
       (s.mining_device==='gpu'?('GPU: '+(s.mining_gpu_name||'GPU')):
        s.mining_device==='cpu+gpu'?('CPU ('+s.mining_threads+' threads) + GPU: '+(s.mining_gpu_name||'GPU')):
@@ -499,7 +536,7 @@ async function refresh(){
       s.mine_stats.live_gpu_attempts:s.mine_stats.gpu_attempts)||0).toLocaleString();
     const minerSel=$('m-miner'),cur=minerSel.value;
     minerSel.innerHTML=s.addresses.filter(a=>!a.change).map(a=>
-      '<option value="'+a.address+'">'+esc(a.label||'address')+' '+a.address+'</option>').join('');
+      '<option value="'+esc(a.address)+'">'+esc(a.label||'address')+' '+esc(a.address)+'</option>').join('');
     if(cur)minerSel.value=cur;
     if(explorerPage===0){
       renderPager({page:0,total_pages:Math.max(1,Math.ceil((s.height+1)/20)),
@@ -524,11 +561,11 @@ async function refresh(){
     $('sb-sync').textContent='⚠ Cannot reach the node: '+e.message;
   }
 }
-function copyText(t){if(navigator.clipboard)navigator.clipboard.writeText(t);toast('Address copied')}
+async function copyText(t){try{await navigator.clipboard.writeText(t);toast('Address copied')}catch(e){toast('Copy failed')}}
 async function newAddress(){try{const r=await api('/api/newaddress',{label:$('r-label').value});
   $('r-label').value='';toast('New receiving address: '+r.address);refresh()}catch(e){toast('Error: '+e.message)}}
 async function importWif(){try{const r=await api('/api/importwif',{wif:$('k-wif').value.trim(),label:$('k-wif-label').value});
-  $('k-wif').value='';toast('Imported: '+r.address);refresh()}catch(e){toast('Import failed: '+e.message)}}
+  $('k-wif').value='';toast('Imported: '+r.address);refresh()}catch(e){$('k-wif').value='';toast('Import failed: '+e.message)}}
 async function revealKey(address){
   if(!confirm('A private key controls all its coins. Show it only on your own computer — never screenshot or send it to anyone. Continue?'))return;
   try{const r=await api('/api/dumpwif',{address:address,confirm:true});prompt('WIF private key (keep secret):',r.wif)}
@@ -561,8 +598,11 @@ async function sendTx(){
 async function startMining(){
   if(STATE&&(STATE.mode||STATE.mining_mode)==='generate'){
     toast('Generate is running — Start Mining is disabled');return}
+  const gpuIndices=selectedGpuIndices();
+  if($('m-device').value!=='cpu'&&!gpuIndices.length){
+    toast('Select at least one GPU — no graphics card is checked');return}
   $('m-start').disabled=true;
-  try{await api('/api/startmining',{miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value,device:$('m-device').value,gpu_index:+($('m-gpu').value||0)});
+  try{await api('/api/startmining',{miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value,device:$('m-device').value,gpu_index:gpuIndices.length?gpuIndices[0]:0,gpu_indices:gpuIndices});
     toast('Continuous mining started')}catch(e){toast('Error: '+e.message)}
   refresh()}
 async function stopMining(){
@@ -574,6 +614,9 @@ async function generate(){
   const n=+$('m-n').value;
   const wasMode=STATE?(STATE.mode||STATE.mining_mode):'stopped';
   if(wasMode==='generate'){toast('Generate is already running');return}
+  const gpuIndices=selectedGpuIndices();
+  if($('m-device').value!=='cpu'&&!gpuIndices.length){
+    toast('Select at least one GPU — no graphics card is checked');return}
   // 立即禁用 Start/Generate 并显示切换中；后端原子处理：
   // Continuous 中先停持续挖矿，再定量挖 n 块，挖满自动 Stopped。
   $('m-start').disabled=true;$('m-generate').disabled=true;
@@ -586,7 +629,7 @@ async function generate(){
      ' block(s) and stop'):
     'Mining at full difficulty — this can take a long time…');
   try{
-    const r=await api('/api/generate',{n:n,miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value,device:$('m-device').value,gpu_index:+($('m-gpu').value||0)});
+    const r=await api('/api/generate',{n:n,miner:$('m-miner').value,threads:+$('m-threads').value,coinbase_style:$('m-style').value,device:$('m-device').value,gpu_index:gpuIndices.length?gpuIndices[0]:0,gpu_indices:gpuIndices});
     const done=(r.generate_done!=null?r.generate_done:(r.hashes||[]).length);
     const target=(r.generate_target!=null?r.generate_target:n);
     toast(done>=target?
@@ -598,6 +641,13 @@ async function generate(){
   refresh()}
 async function search(){try{const r=await api('/api/search?q='+encodeURIComponent($('e-q').value.trim()));
   if(r.type==='block')renderBlockDetail(r.block);
+  else if(r.type==='tx'&&r.tx_detail){
+    $('e-out').textContent='Transaction '+r.tx.txid+'\n'+
+      (r.height!=null?'Block #'+r.height+' · Confirmations: '+r.confirmations:'In mempool (unconfirmed)');
+    $('e-detail').innerHTML=txDetailTable([r.tx_detail])+
+      '<details style="margin-top:10px"><summary style="cursor:pointer;color:#555">Raw JSON</summary>'+
+      '<pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>';
+  }
   else{$('e-detail').innerHTML='';$('e-out').textContent=JSON.stringify(r,null,2)}
  }catch(e){$('e-out').textContent='Error: '+e.message}}
 async function showBlock(h){show('explorer');try{const r=await api('/api/block?key='+h);
@@ -617,10 +667,10 @@ async function consoleCmd(){
   }catch(e){$('c-out').textContent='Error: '+e.message}
 }
 $('c-cmd').addEventListener('keydown',e=>{if(e.key==='Enter')consoleCmd()});
-function aboutBox(){alert('Cyber Yield Coin Core 1.0.0\n\nA faithful replica of Satoshi Nakamoto\'s original design:\n21,000,000 supply, 50 CYC subsidy halving every 210,000 blocks,\ndouble SHA-256 proof of work, difficulty 1 start, 10-minute blocks,\n2016-block retarget, 100-block coinbase maturity, fees to the miner.')}
+function aboutBox(){alert('Cyber Yield Coin Core 1.0.27\n\nA faithful replica of Satoshi Nakamoto\'s original design:\n21,000,000 supply, 50 CYC subsidy halving every 210,000 blocks,\ndouble SHA-256 proof of work, difficulty 1 start, 10-minute blocks,\n2016-block retarget, 100-block coinbase maturity, fees to the miner.')}
 async function quitNode(){
   if(!confirm('Exit CYC Core? The node will stop and save all data.'))return;
-  try{await api('/api/console',{method:'stop',params:[]})}catch(e){}
+  try{await api('/api/console',{method:'stop',params:[]})}catch(e){toast('Stop failed: '+e.message);return}
   document.body.innerHTML='<p style="padding:40px;font-family:sans-serif">CYC Core has shut down. This window will close; if it does not, you can close the window.</p>';
 }
 refresh();setInterval(refresh,2500);

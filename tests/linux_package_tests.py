@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIST_NAME = 'CYC-Core-1.0.0-x86_64-linux-gnu'
+DIST_NAME = 'CYC-Core-1.0.24-x86_64-linux-gnu'
 DIST = os.path.join(ROOT, DIST_NAME)
 TARBALL = os.path.join(ROOT, DIST_NAME + '.tar.gz')
 RESULTS = []
@@ -152,7 +152,7 @@ def main():
             ver = run([exe, '--version'], cwd=tmp)
             help_ = run([exe, '--help'], cwd=tmp)
             check(f'{prog} --version/--help可用(任意cwd)',
-                  ver.returncode == 0 and '1.0.0' in ver.stdout
+                  ver.returncode == 0 and '1.0.24' in ver.stdout
                   and help_.returncode == 0 and len(help_.stdout) > 20,
                   ver.stdout.strip())
 
@@ -161,14 +161,14 @@ def main():
         os.symlink(os.path.join(DIST, 'bin', 'cyc-cli'), link)
         r = run([link, '--version'], cwd='/')
         check('符号链接调用找到lib', r.returncode == 0
-              and '1.0.0' in r.stdout, r.stdout.strip())
+              and '1.0.24' in r.stdout, r.stdout.strip())
         # 相对符号链接 + PATH调用
         os.symlink(os.path.relpath(os.path.join(DIST, 'bin', 'cycd'), tmp),
                    os.path.join(tmp, 'cycd'))
         r = run(['cycd', '--version'], cwd='/',
                 env={'PATH': tmp + ':' + os.environ['PATH']})
         check('相对符号链接+PATH调用', r.returncode == 0
-              and '1.0.0' in r.stdout, r.stdout.strip())
+              and '1.0.24' in r.stdout, r.stdout.strip())
 
         # 无python3明确报错
         r = run([os.path.join(DIST, 'bin', 'cycd'), '--version'],

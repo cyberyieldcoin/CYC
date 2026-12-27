@@ -4,7 +4,7 @@
 """
 import hashlib, json, os, shutil, subprocess, sys, zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIST_NAME = 'CYC-Core-1.0.0-arm64-apple-darwin'
+DIST_NAME = 'CYC-Core-1.0.15-arm64-apple-darwin'
 DIST = os.path.join(ROOT, DIST_NAME)
 ZIP = os.path.join(ROOT, DIST_NAME + '.zip')
 RESULTS = []
@@ -21,7 +21,7 @@ def main():
         v = run([sys.executable, path, '--version'])
         h = run([sys.executable, path, '--help'])
         check(f'包命令:{cmd} --version/--help', 'Core包模式',
-              v.returncode == 0 and '1.0.0' in v.stdout and h.returncode == 0,
+              v.returncode == 0 and '1.0.15' in v.stdout and h.returncode == 0,
               v.stdout.strip())
     # SHA256SUMS 校验
     bad = []

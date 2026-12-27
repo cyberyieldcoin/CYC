@@ -11,10 +11,14 @@
  *   this exe. If the runtime is missing we say so in a message box and
  *   offer Microsoft's download page -- we never fall back to opening
  *   the wallet in a browser.
- * - If a healthy CYC node is already serving the UI, the window reuses
- *   it (no second node) and closing the window leaves that node alone,
- *   because this shell did not start it. A second double-click while
- *   the window is open just brings the window to the front.
+ * - Closing the window always ends the node (graceful stop, then the
+ *   job tree and the node process itself are terminated). A second
+ *   double-click while the window is open just brings it to front.
+ *   If a previous shell died leaving a windowless CYC-Qt.exe behind,
+ *   or a stale node still holds the internal port, the new shell
+ *   ends those leftovers itself and starts fresh -- the user never
+ *   has to kill processes in a terminal (1.0.19, king 2026-12-26:
+ *   close then reopen did nothing until processes were killed).
  * - Otherwise the bundled node (python\pythonw.exe lib\cyc\cycd.py) is
  *   started inside a Job Object (kill-on-close). Closing the window
  *   asks the node to stop gracefully (same "stop" as the console,
@@ -27,16 +31,22 @@
  *   DevTools and the default right-click menu are disabled, like
  *   Bitcoin Core's Qt window; the status bar is disabled so hovering
  *   a link never reveals the internal address.
- * - If the internal port is held by a stale CYC node serving a broken
- *   page, that process is ended and a fresh node started (previous
- *   launcher behaviour). If it is held by something else, the user
- *   gets a plain-language error with no address/port in it.
+ * - If the internal port is held by a stale CYC node (healthy page
+ *   or not), it is asked to stop, then terminated if needed, and a
+ *   fresh owned node is started, so every window owns its node and
+ *   closing it leaves nothing behind. Only if that node cannot be
+ *   ended but serves a healthy page is it reused as a fallback. If
+ *   the port is held by something else, the user gets a
+ *   plain-language error with no address/port in it.
  *
  * Extra command-line arguments are passed through to cycd.py (for
  * example -datadir), except -open-browser, which is dropped: this
  * shell is the window now. -rpcport <n> is honoured for the window.
  *
- * Diagnostics: set CYC_QT_DEBUG_LOG=<path> to append shell log lines.
+ * Diagnostics: set CYC_QT_DEBUG_LOG=<path> to append shell log lines;
+ * the node's stdout/stderr then go to cyc-node.log next to that file
+ * (pythonw otherwise swallows tracebacks) and the node exit code is
+ * logged, so a node that dies at startup says why.
  */
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
@@ -46,6 +56,7 @@
 #include <iphlpapi.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <tlhelp32.h>
 #include <objbase.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -64,6 +75,7 @@
 static char g_dir[MAX_PATH];          /* package folder (ANSI, for paths) */
 static wchar_t g_dir_w[MAX_PATH];
 static int g_port = DEFAULT_RPC_PORT;
+static char g_datadir[MAX_PATH] = ""; /* -datadir override, for .ui-token */
 static HWND g_hwnd = NULL;
 static ICoreWebView2Controller *g_controller = NULL;
 static ICoreWebView2 *g_webview = NULL;
@@ -111,6 +123,7 @@ static void msgbox(const char *text) {
     MessageBoxA(g_hwnd, text, "CYC Core", MB_OK | MB_ICONINFORMATION);
 }
 
+static int read_ui_token(char *out, size_t out_size);
 static int file_exists_a(const char *path) {
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
 }
@@ -233,13 +246,16 @@ static void request_node_stop(void) {
     SOCKET s = connect_loopback(1500);
     if (s == INVALID_SOCKET) return;
     const char *body = "{\"method\":\"stop\",\"params\":[]}";
-    char req[512];
+    char token[256] = "";
+    read_ui_token(token, sizeof(token));
+    char req[1024];
     int len = snprintf(req, sizeof(req),
                        "POST /api/console HTTP/1.0\r\n"
                        "Host: localhost\r\n"
                        "Content-Type: application/json\r\n"
+                       "X-CYC-Token: %s\r\n"
                        "Content-Length: %d\r\n\r\n%s",
-                       (int)strlen(body), body);
+                       token, (int)strlen(body), body);
     send(s, req, len, 0);
     char buf[1024];
     recv(s, buf, sizeof(buf), 0); /* best effort; node exits right after */
@@ -306,91 +322,6 @@ static Handler *make_handler(
     h->invoke = invoke;
     return h;
 }
-
-/* ICoreWebView2EnvironmentOptions with all defaults. Implemented
- * explicitly instead of passing NULL so behaviour does not depend on
- * loader tolerance. AdditionalBrowserArguments stays empty: nothing
- * about the internal address is ever put on a command line. */
-typedef struct EnvOptions {
-    ICoreWebView2EnvironmentOptionsVtbl *lpVtbl;
-    LONG ref;
-    wchar_t *args;
-    wchar_t *language;
-    wchar_t *target_version;
-    BOOL sso;
-} EnvOptions;
-
-static wchar_t *dup_wide(const wchar_t *s) {
-    if (!s) s = L"";
-    size_t bytes = (wcslen(s) + 1) * sizeof(wchar_t);
-    wchar_t *copy = (wchar_t *)CoTaskMemAlloc(bytes);
-    if (copy) memcpy(copy, s, bytes);
-    return copy;
-}
-static HRESULT STDMETHODCALLTYPE opts_qi(ICoreWebView2EnvironmentOptions *self,
-                                         REFIID riid, void **ppv) {
-    if (!ppv) return E_POINTER;
-    if (IsEqualIID(riid, &IID_IUnknown) ||
-        IsEqualIID(riid, &IID_ICoreWebView2EnvironmentOptions)) {
-        *ppv = self;
-        InterlockedIncrement(&((EnvOptions *)self)->ref);
-        return S_OK;
-    }
-    *ppv = NULL;
-    return E_NOINTERFACE;
-}
-static ULONG STDMETHODCALLTYPE opts_addref(
-    ICoreWebView2EnvironmentOptions *self) {
-    return (ULONG)InterlockedIncrement(&((EnvOptions *)self)->ref);
-}
-static ULONG STDMETHODCALLTYPE opts_release(
-    ICoreWebView2EnvironmentOptions *self) {
-    EnvOptions *o = (EnvOptions *)self;
-    LONG ref = InterlockedDecrement(&o->ref);
-    if (ref == 0) {
-        free(o->args);
-        free(o->language);
-        free(o->target_version);
-        free(o);
-    }
-    return (ULONG)ref;
-}
-#define OPTS_STRING_ACCESSORS(field, name)                                   \
-    static HRESULT STDMETHODCALLTYPE opts_get_##name(                        \
-        ICoreWebView2EnvironmentOptions *self, LPWSTR *value) {              \
-        if (!value) return E_POINTER;                                        \
-        *value = dup_wide(((EnvOptions *)self)->field);                      \
-        return *value ? S_OK : E_OUTOFMEMORY;                                \
-    }                                                                        \
-    static HRESULT STDMETHODCALLTYPE opts_put_##name(                        \
-        ICoreWebView2EnvironmentOptions *self, LPCWSTR value) {              \
-        EnvOptions *o = (EnvOptions *)self;                                  \
-        free(o->field);                                                      \
-        o->field = value ? _wcsdup(value) : NULL;                            \
-        return S_OK;                                                         \
-    }
-OPTS_STRING_ACCESSORS(args, AdditionalBrowserArguments)
-OPTS_STRING_ACCESSORS(language, Language)
-OPTS_STRING_ACCESSORS(target_version, TargetCompatibleBrowserVersion)
-static HRESULT STDMETHODCALLTYPE opts_get_sso(
-    ICoreWebView2EnvironmentOptions *self, BOOL *value) {
-    if (!value) return E_POINTER;
-    *value = ((EnvOptions *)self)->sso;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE opts_put_sso(
-    ICoreWebView2EnvironmentOptions *self, BOOL value) {
-    ((EnvOptions *)self)->sso = value;
-    return S_OK;
-}
-static ICoreWebView2EnvironmentOptionsVtbl g_opts_vtbl = {
-    opts_qi, opts_addref, opts_release,
-    opts_get_AdditionalBrowserArguments, opts_put_AdditionalBrowserArguments,
-    opts_get_Language, opts_put_Language,
-    opts_get_TargetCompatibleBrowserVersion,
-    opts_put_TargetCompatibleBrowserVersion,
-    opts_get_sso, opts_put_sso,
-};
 
 /* ------------------------------------------------------------------ */
 /* WebView2 event handlers                                             */
@@ -527,8 +458,67 @@ static void resize_webview(void) {
     ICoreWebView2Controller_put_Bounds(g_controller, rc);
 }
 
+
+/* UI token: node writes <datadir>\.ui-token at startup; sensitive
+ * /api calls (mining, send, console, backup) require it via the
+ * CYC_UI_TOKEN cookie, exactly like the Mac/Linux shells inject.
+ * The Windows shell never injected it, so every sensitive button
+ * was rejected on real Windows (king 2026-12-26, Start Mining). */
+static int read_ui_token(char *out, size_t out_size) {
+    char path[MAX_PATH];
+    if (g_datadir[0]) {
+        snprintf(path, sizeof(path), "%s\\.ui-token", g_datadir);
+    } else {
+        char appdata[MAX_PATH] = "";
+        if (!GetEnvironmentVariableA("APPDATA", appdata, sizeof(appdata)) ||
+            !appdata[0])
+            return 0;
+        snprintf(path, sizeof(path), "%s\\CYC\\.ui-token", appdata);
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t n = fread(out, 1, out_size - 1, f);
+    fclose(f);
+    out[n] = '\0';
+    while (n && (out[n-1] == '\n' || out[n-1] == '\r' ||
+                 out[n-1] == ' ' || out[n-1] == '\t'))
+        out[--n] = '\0';
+    return n > 0;
+}
+
+static void inject_ui_token_cookie(void) {
+    char token[256];
+    if (!read_ui_token(token, sizeof(token))) {
+        debug_log("ui token file not readable; sensitive actions will fail");
+        return;
+    }
+    wchar_t wtoken[256];
+    MultiByteToWideChar(CP_UTF8, 0, token, -1, wtoken, 256);
+    ICoreWebView2_2 *wv2 = NULL;
+    if (FAILED(ICoreWebView2_QueryInterface(g_webview, &IID_ICoreWebView2_2,
+                                            (void **)&wv2)) || !wv2) {
+        debug_log("ICoreWebView2_2 unavailable; cannot inject ui token");
+        return;
+    }
+    ICoreWebView2CookieManager *cm = NULL;
+    if (SUCCEEDED(ICoreWebView2_2_get_CookieManager(wv2, &cm)) && cm) {
+        ICoreWebView2Cookie *cookie = NULL;
+        if (SUCCEEDED(ICoreWebView2CookieManager_CreateCookie(
+                cm, L"CYC_UI_TOKEN", wtoken, L"127.0.0.1", L"/",
+                &cookie)) && cookie) {
+            ICoreWebView2Cookie_put_IsHttpOnly(cookie, TRUE);
+            HRESULT hr = ICoreWebView2CookieManager_AddOrUpdateCookie(cm, cookie);
+            debug_log("ui token cookie injected hr=0x%08lx", hr);
+            ICoreWebView2Cookie_Release(cookie);
+        }
+        ICoreWebView2CookieManager_Release(cm);
+    }
+    ICoreWebView2_2_Release(wv2);
+}
+
 static void navigate_if_ready(void) {
     if (g_navigated || !g_webview || !g_node_ready) return;
+    inject_ui_token_cookie(); /* before first navigation, like Mac/Linux */
     wchar_t url[96];
     swprintf(url, 96, L"http://127.0.0.1:%d/", g_port);
     if (SUCCEEDED(ICoreWebView2_Navigate(g_webview, url))) {
@@ -686,7 +676,7 @@ static HRESULT STDMETHODCALLTYPE on_environment_created(Handler *self,
 
 /* User-data folder for WebView2: %APPDATA%\CYC\webview2, next to the
  * wallet data (never inside the package folder, which may be
- * read-only). Created by WebView2 itself. */
+ * read-only). start_webview creates the folders before use. */
 static void webview_user_data_folder(wchar_t *out, size_t count) {
     wchar_t appdata[MAX_PATH] = L"";
     if (!GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH) ||
@@ -700,22 +690,30 @@ static void webview_user_data_folder(wchar_t *out, size_t count) {
 static int start_webview(void) {
     wchar_t user_data[MAX_PATH];
     webview_user_data_folder(user_data, MAX_PATH);
-    EnvOptions *opts = (EnvOptions *)calloc(1, sizeof(EnvOptions));
-    if (!opts) return 0;
-    opts->lpVtbl = &g_opts_vtbl;
-    opts->ref = 1;
+    /* Create %APPDATA%\CYC and the webview2 folder ourselves first:
+     * do not rely on the runtime creating the parent chain. */
+    wchar_t parent[MAX_PATH];
+    wcsncpy(parent, user_data, MAX_PATH - 1);
+    parent[MAX_PATH - 1] = L'\0';
+    wchar_t *slash = wcsrchr(parent, L'\\');
+    if (slash) {
+        *slash = L'\0';
+        CreateDirectoryW(parent, NULL);
+    }
+    CreateDirectoryW(user_data, NULL);
     Handler *h = make_handler(
         &IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
         on_environment_created);
-    if (!h) {
-        opts_release((ICoreWebView2EnvironmentOptions *)opts);
-        return 0;
-    }
+    if (!h) return 0;
+    /* NULL options = documented defaults. A hand-rolled
+     * ICoreWebView2EnvironmentOptions returning empty strings (incl.
+     * TargetCompatibleBrowserVersion) was rejected with
+     * E_INVALIDARG (0x80070057) by runtime 149 on real Windows
+     * (2026-12-26), so do not reintroduce it. */
     HRESULT hr = p_CreateEnvWithOptions(
-        NULL, user_data, (ICoreWebView2EnvironmentOptions *)opts,
+        NULL, user_data, NULL,
         (ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *)h);
     handler_release(h);
-    opts_release((ICoreWebView2EnvironmentOptions *)opts);
     debug_log("CreateCoreWebView2EnvironmentWithOptions hr=0x%08lx", hr);
     return SUCCEEDED(hr);
 }
@@ -735,6 +733,15 @@ static void stop_owned_node(void) {
                (LONG)(deadline - GetTickCount()) > 0) {
             MSG msg;
             while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+                /* Never dispatch close/destroy/quit re-entrantly while
+                 * stopping: a second X click used to DestroyWindow
+                 * inside this pump, WM_DESTROY posted WM_QUIT, this
+                 * pump swallowed it, and the shell stayed alive
+                 * windowless holding the single-instance mutex --
+                 * reopening then silently did nothing (1.0.19). */
+                if (msg.message == WM_CLOSE || msg.message == WM_DESTROY ||
+                    msg.message == WM_QUIT)
+                    continue;
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -743,6 +750,10 @@ static void stop_owned_node(void) {
     if (WaitForSingleObject(g_node_proc, 0) != WAIT_OBJECT_0) {
         debug_log("node did not stop gracefully; terminating job tree");
         if (g_job) TerminateJobObject(g_job, 0);
+        /* Direct terminate too: if AssignProcessToJobObject failed
+         * earlier the job holds nothing and the node would survive
+         * the window (1.0.19). */
+        TerminateProcess(g_node_proc, 0);
         WaitForSingleObject(g_node_proc, 3000);
     } else {
         debug_log("node stopped gracefully");
@@ -753,6 +764,9 @@ static void poll_tick(void) {
     if (g_closing) return;
     if (g_owns_node && g_node_proc &&
         WaitForSingleObject(g_node_proc, 0) == WAIT_OBJECT_0) {
+        DWORD exit_code = 0;
+        GetExitCodeProcess(g_node_proc, &exit_code);
+        debug_log("owned node exit code=%lu", exit_code);
         if (g_navigated) {
             /* Node stopped while the window was open (e.g. File ->
              * Exit in the wallet, or console "stop"): close quietly,
@@ -888,9 +902,45 @@ static int start_node(const char *extra_args) {
     SetEnvironmentVariableA("PYTHONDONTWRITEBYTECODE", "1");
     SetEnvironmentVariableA("PYTHONUTF8", "1");
     SetEnvironmentVariableA("PYTHONIOENCODING", "utf-8");
-    if (!CreateProcessA(pythonw, cmd, NULL, NULL, FALSE,
-                        CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, g_dir,
-                        &si, &pi)) {
+    /* With CYC_QT_DEBUG_LOG set, capture the node's stdout/stderr to
+     * cyc-node.log next to the debug log: pythonw has no console, so
+     * an import-time traceback would otherwise vanish (exactly how
+     * the missing-gzip startup death hid on 2026-12-26). */
+    HANDLE node_log = INVALID_HANDLE_VALUE;
+    char debug_path[MAX_PATH];
+    if (GetEnvironmentVariableA("CYC_QT_DEBUG_LOG", debug_path,
+                                sizeof(debug_path)) &&
+        debug_path[0]) {
+        char node_log_path[MAX_PATH];
+        snprintf(node_log_path, sizeof(node_log_path), "%s", debug_path);
+        char *slash = strrchr(node_log_path, '\\');
+        if (slash)
+            snprintf(slash + 1, sizeof(node_log_path) - (slash + 1 -
+                     node_log_path), "cyc-node.log");
+        else
+            snprintf(node_log_path, sizeof(node_log_path), "cyc-node.log");
+        SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
+        node_log = CreateFileA(node_log_path, FILE_APPEND_DATA,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (node_log != INVALID_HANDLE_VALUE) {
+            si.dwFlags |= STARTF_USESTDHANDLES;
+            si.hStdOutput = node_log;
+            si.hStdError = node_log;
+            si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+            SetEnvironmentVariableA("PYTHONUNBUFFERED", "1");
+            debug_log("node stdout/stderr -> %s", node_log_path);
+        } else {
+            debug_log("could not open node log %s err=%lu", node_log_path,
+                      GetLastError());
+        }
+    }
+    BOOL created = CreateProcessA(pythonw, cmd, NULL, NULL,
+                                  node_log != INVALID_HANDLE_VALUE,
+                                  CREATE_NO_WINDOW | CREATE_SUSPENDED,
+                                  NULL, g_dir, &si, &pi);
+    if (node_log != INVALID_HANDLE_VALUE) CloseHandle(node_log);
+    if (!created) {
         debug_log("CreateProcess node failed err=%lu", GetLastError());
         return 0;
     }
@@ -930,6 +980,21 @@ static void filter_args(const char *cmdline, char *out, size_t out_size) {
         if (strcmp(token, "-open-browser") == 0 ||
             strcmp(token, "--open-browser") == 0)
             continue;
+        if (strncmp(token, "-datadir=", 9) == 0)
+            snprintf(g_datadir, sizeof(g_datadir), "%s", token + 9);
+        else if (strncmp(token, "--datadir=", 10) == 0)
+            snprintf(g_datadir, sizeof(g_datadir), "%s", token + 10);
+        else if (strcmp(token, "-datadir") == 0 ||
+                 strcmp(token, "--datadir") == 0) {
+            const char *q = p;
+            while (*q == ' ' || *q == '\t') q++;
+            const char *e = q;
+            while (*e && *e != ' ' && *e != '\t') e++;
+            size_t dl = (size_t)(e - q);
+            if (dl >= sizeof(g_datadir)) dl = sizeof(g_datadir) - 1;
+            memcpy(g_datadir, q, dl);
+            g_datadir[dl] = '\0';
+        }
         if (strncmp(token, "-rpcport=", 9) == 0)
             g_port = atoi(token + 9);
         else if (strncmp(token, "--rpcport=", 10) == 0)
@@ -949,6 +1014,33 @@ static void filter_args(const char *cmdline, char *out, size_t out_size) {
         }
     }
     if (g_port <= 0 || g_port > 65535) g_port = DEFAULT_RPC_PORT;
+}
+
+/* End windowless leftover CYC-Qt.exe shells from a previous run
+ * (their window is gone but the process -- and the single-instance
+ * mutex -- survived). Only our own exe name, never this process. */
+static void kill_stale_shells(void) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    DWORD self = GetCurrentProcessId();
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == self) continue;
+            if (_wcsicmp(pe.szExeFile, L"CYC-Qt.exe") != 0) continue;
+            HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE,
+                                   FALSE, pe.th32ProcessID);
+            if (h) {
+                debug_log("ending stale windowless shell pid=%lu",
+                          pe.th32ProcessID);
+                TerminateProcess(h, 0);
+                WaitForSingleObject(h, 3000);
+                CloseHandle(h);
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
 }
 
 /* ------------------------------------------------------------------ */
@@ -972,13 +1064,22 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
     /* Single window: a second double-click focuses the first. */
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\CYC-Core-Qt-Window");
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        HWND existing = FindWindowW(WINDOW_CLASS, NULL);
+        HWND existing = NULL;
+        for (int i = 0; i < 10 && !existing; i++) {
+            existing = FindWindowW(WINDOW_CLASS, NULL);
+            if (!existing) Sleep(200);
+        }
         if (existing) {
             if (IsIconic(existing)) ShowWindow(existing, SW_RESTORE);
             SetForegroundWindow(existing);
+            debug_log("another CYC-Qt window is open; focusing it");
+            return 0;
         }
-        debug_log("another CYC-Qt window is open; focusing it");
-        return 0;
+        /* Mutex held but no window: a previous shell is stuck
+         * windowless. End it and take over instead of silently
+         * doing nothing on double-click (1.0.19). */
+        debug_log("mutex held but no window; clearing stale shell");
+        kill_stale_shells();
     }
 
     char pythonw[MAX_PATH], script[MAX_PATH], loader[MAX_PATH];
@@ -988,7 +1089,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
     if (!file_exists_a(pythonw) || !file_exists_a(script) ||
         !file_exists_a(loader)) {
         msgbox("CYC Core files are incomplete.\n\n"
-               "Please unzip the whole CYC-Core-1.0.0-win64 folder first, "
+               "Please unzip the whole CYC-Core-1.0.25-win64 folder first, "
                "then double-click CYC-Qt.exe inside it. "
                "Do not run it from inside the zip file.");
         return 1;
@@ -1012,7 +1113,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
         debug_log("WebView2Loader.dll could not be loaded");
         msgbox("CYC Core files are incomplete (its window component "
                "could not load).\n\nPlease unzip the whole "
-               "CYC-Core-1.0.0-win64 folder again, then double-click "
+               "CYC-Core-1.0.25-win64 folder again, then double-click "
                "CYC-Qt.exe inside it.");
         return 1;
     }
@@ -1044,33 +1145,48 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
 
-    /* Reuse a healthy node, clear a stale one of ours, or report a
-     * foreign program holding the internal port (no address/port in
-     * the message). */
-    if (port_connectable() && !ui_healthy()) {
+    /* Clear any stale CYC node holding the internal port (healthy
+     * or not) and start a fresh owned one, so closing this window
+     * always ends the node and nothing is left to kill by hand.
+     * A foreign program on the port is reported, never killed. */
+    if (port_connectable()) {
+        int healthy = ui_healthy();
         DWORD pid = listening_pid();
-        if (pid && pid != GetCurrentProcessId() && pid_looks_like_cyc(pid)) {
-            debug_log("ending stale CYC node pid=%lu", pid);
-            HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-            if (h) {
-                TerminateProcess(h, 0);
-                CloseHandle(h);
+        if (pid && pid != GetCurrentProcessId() &&
+            (healthy || pid_looks_like_cyc(pid))) {
+            debug_log("ending stale CYC node pid=%lu healthy=%d", pid,
+                      healthy);
+            request_node_stop(); /* graceful: saves data first */
+            for (int i = 0; i < 20 && port_connectable(); i++)
+                Sleep(250);
+            if (port_connectable()) {
+                HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE,
+                                       FALSE, pid);
+                if (h) {
+                    TerminateProcess(h, 0);
+                    WaitForSingleObject(h, 3000);
+                    CloseHandle(h);
+                }
+                for (int i = 0; i < 20 && port_connectable(); i++)
+                    Sleep(250);
             }
-            for (int i = 0; i < 20 && port_connectable(); i++) Sleep(500);
         }
-        if (port_connectable() && !ui_healthy()) {
-            debug_log("internal port held by another program");
-            msgbox("Another program is using the connection CYC Core "
-                   "needs, so the wallet cannot start.\n\nClose that "
-                   "program (or restart the computer) and open CYC-Qt "
-                   "again. Your wallet and chain data are safe.");
-            WSACleanup();
-            return 1;
+        if (port_connectable()) {
+            if (ui_healthy()) {
+                /* Could not end it (e.g. another user's node) but it
+                 * serves the wallet: reuse rather than fail. */
+                g_node_ready = 1;
+                debug_log("reusing already-running CYC node (fallback)");
+            } else {
+                debug_log("internal port held by another program");
+                msgbox("Another program is using the connection CYC Core "
+                       "needs, so the wallet cannot start.\n\nClose that "
+                       "program (or restart the computer) and open CYC-Qt "
+                       "again. Your wallet and chain data are safe.");
+                WSACleanup();
+                return 1;
+            }
         }
-    }
-    if (ui_healthy()) {
-        g_node_ready = 1;
-        debug_log("reusing already-running CYC node");
     }
 
     /* Per-monitor DPI awareness (Windows 10 1607+), resolved at

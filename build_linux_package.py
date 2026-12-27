@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""组装 CYC Core 1.0.0 Linux x86_64 发布包（Bitcoin Core Linux 包模式）。
+"""组装 CYC Core 1.0.27 Linux x86_64 发布包（Bitcoin Core Linux 包模式）。
 
-产物：CYC-Core-1.0.0-x86_64-linux-gnu.tar.gz
+产物：CYC-Core-1.0.27-x86_64-linux-gnu.tar.gz
 不捆绑 Python 运行时：要求系统 python3 >= 3.10（纯标准库）。
 bin/ 下五个命令都是 POSIX sh 包装器：解符号链接定位 lib/cyc、
 校验 python3 版本，再 exec 对应源码；不改 src/ 共识代码。
@@ -20,7 +20,7 @@ import sys
 import tarfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DIST_NAME = 'CYC-Core-1.0.0-x86_64-linux-gnu'
+DIST_NAME = 'CYC-Core-1.0.27-x86_64-linux-gnu'
 DIST = os.path.join(ROOT, DIST_NAME)
 TARBALL = os.path.join(ROOT, DIST_NAME + '.tar.gz')
 ICON = os.path.expanduser('~/workspace/cyc-coin/cyc-icon.png')
@@ -31,7 +31,7 @@ FIXED_MTIME = int(os.environ.get('SOURCE_DATE_EPOCH', '1767225600'))
 # 所有 bin 包装器共用的头部：解符号链接找 lib、找 python3 并校验 >=3.10。
 # __PROG__ / __SCRIPT__ 由生成时替换。
 WRAPPER_HEAD = r'''#!/bin/sh
-# __PROG__ - Cyber Yield Coin (CYC) Core 1.0.0 (Linux)
+# __PROG__ - Cyber Yield Coin (CYC) Core 1.0.27 (Linux)
 # Local test chain, no real value. Requires python3 >= 3.10.
 # Resolves symlinks so this works from any cwd and via a symlink
 # (for example ~/bin/__PROG__ -> .../bin/__PROG__).
@@ -104,7 +104,7 @@ QT_WRAPPER = WRAPPER_HEAD + r'''
 exec "$PY" "$lib_dir/__SCRIPT__" "$@"
 '''
 
-README_LINUX = '''# Cyber Yield Coin (CYC) Core 1.0.0 for Linux (x86_64)
+README_LINUX = '''# Cyber Yield Coin (CYC) Core 1.0.27 for Linux (x86_64)
 
 CYC is an independent **local test chain**, not connected to the Bitcoin
 network. Its coins have **no real value** and must **not be publicly sold
@@ -139,8 +139,8 @@ Whitepaper: `doc/whitepaper.md`.
 ## Quick start
 
 ```sh
-tar -xzf CYC-Core-1.0.0-x86_64-linux-gnu.tar.gz
-cd CYC-Core-1.0.0-x86_64-linux-gnu
+tar -xzf CYC-Core-1.0.27-x86_64-linux-gnu.tar.gz
+cd CYC-Core-1.0.27-x86_64-linux-gnu
 ./bin/cyc-qt
 ```
 
@@ -157,8 +157,10 @@ To mine: **Settings -> Mining...**, pick the device (CPU, GPU or
 CPU+GPU) and the thread count, start. GPU mining on Linux uses the
 system OpenCL runtime (`libOpenCL.so.1`): install your GPU vendor
 driver plus the OpenCL ICD loader (for example
-`sudo apt install ocl-icd-libopencl1` on Debian/Ubuntu, plus the
-vendor driver package), then restart CYC Core. No driver is bundled;
+`sudo apt install ocl-icd-libopencl1 intel-opencl-icd` on
+Debian/Ubuntu for Intel GPUs, plus the vendor driver package for
+other GPUs), then restart CYC Core. The .deb package pulls these
+OpenCL packages in automatically. No driver is bundled;
 on a machine without a usable GPU the mining dialog says so and the
 GPU options stay disabled — CPU mining always works.
 Difficulty starts at the original launch difficulty 1 (about
@@ -239,12 +241,12 @@ run that source. Keep `bin/` and `lib/` together.
 extracting, check the whole tree with:
 
 ```sh
-cd CYC-Core-1.0.0-x86_64-linux-gnu
+cd CYC-Core-1.0.27-x86_64-linux-gnu
 sha256sum -c SHA256SUMS
 ```
 
 Every line should report `OK`. To check the tarball itself before
-extracting, compare `sha256sum CYC-Core-1.0.0-x86_64-linux-gnu.tar.gz`
+extracting, compare `sha256sum CYC-Core-1.0.27-x86_64-linux-gnu.tar.gz`
 with the hash published next to the download.
 '''
 
@@ -324,7 +326,7 @@ def main():
     import cycd
     write_file(os.path.join(doc, 'cyc.conf'), cycd.DEFAULT_CONF)
     write_file(os.path.join(doc, 'README.md'),
-               '# CYC Core 1.0.0 documentation\n\n'
+               '# CYC Core 1.0.27 documentation\n\n'
                '- `whitepaper.md`: the CYC whitepaper\n'
                '- `cyc.conf`: sample configuration (like bitcoin.conf)\n'
                '- `../README.md`: install, usage and wallet care (Linux)\n')

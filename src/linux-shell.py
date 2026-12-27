@@ -37,7 +37,7 @@ import subprocess
 import sys
 import time
 
-VERSION = '1.0.0'
+VERSION = '1.0.27'
 HERE = os.path.dirname(os.path.realpath(os.path.abspath(__file__)))
 
 INSTALL_HINT = """\
@@ -135,17 +135,24 @@ def resolve(opts):
 
 # ---------- 节点探活 / 启停（内部地址只在这里用，永不显示） ----------
 
-def http_get(port, path, timeout=3):
+def read_ui_token(datadir):
+    try:
+        with open(os.path.join(datadir, '.ui-token'), encoding='utf-8') as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+def http_get(port, path, timeout=3, headers=None):
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
     try:
-        conn.request('GET', path)
+        conn.request('GET', path, headers=headers or {})
         resp = conn.getresponse()
         return resp.status, resp.read().decode('utf-8', 'ignore')
     finally:
         conn.close()
 
 
-def probe(port):
+def probe(port, datadir=None):
     """'cyc' = 本节点界面在应答；'other' = 端口被占但不是 CYC；
     'down' = 没人监听。"""
     sock = socket.socket()
@@ -156,8 +163,14 @@ def probe(port):
         return 'down', None
     sock.close()
     try:
-        status, body = http_get(port, '/')
-        if status != 200 or 'Balances' not in body or 'CYC Core' not in body:
+        token = read_ui_token(datadir) if datadir else ''
+        status, body = http_get(port, '/api/whoami',
+                                headers={'X-CYC-Token': token})
+        # whoami 验明是 CYC 节点即可，不写死版本号：
+        # 旧版写死 1.0.15，节点升到 1.0.21 后自家节点被误判
+        # 'other'（端口被占），1.0.22 起按 ok+version 字段认。
+        who = json.loads(body) if status == 200 else {}
+        if not who.get('ok') or not str(who.get('version','')).startswith('1.0.'):
             return 'other', None
         _, state_body = http_get(port, '/api/state')
         return 'cyc', json.loads(state_body)
@@ -217,7 +230,11 @@ def start_node(cycd, passthrough, datadir, rpcport):
         args.append(f'-rpcport={rpcport}')
     args.extend(passthrough)
     log = open(os.path.join(datadir, 'cyc-qt-node.log'), 'ab')
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1',
+    env = {k: os.environ[k] for k in
+           ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL',
+           'LD_LIBRARY_PATH')
+           if k in os.environ}
+    env.update(PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1',
                PYTHONIOENCODING='utf-8')
     # 独立进程组：关窗兜底时整组（含矿工子进程）一起收干净。
     proc = subprocess.Popen(args, stdout=log, stderr=log,
@@ -227,12 +244,12 @@ def start_node(cycd, passthrough, datadir, rpcport):
     return proc
 
 
-def wait_node_up(port, proc, timeout=60):
+def wait_node_up(port, proc, datadir, timeout=60):
     deadline = time.time() + timeout
     while time.time() < deadline:
         if proc is not None and proc.poll() is not None:
             return False
-        state, _ = probe(port)
+        state, _ = probe(port, datadir)
         if state == 'cyc':
             return True
         if state == 'other':
@@ -312,6 +329,7 @@ class Shell:
         except Exception:
             pass
         context.connect('download-started', self.on_download_started)
+        self.context = context
 
         self.view = WebKit2.WebView.new_with_context(context)
         settings = self.view.get_settings()
@@ -334,9 +352,11 @@ class Shell:
 
         # 节点自己退出（界面 Exit / 控制台 stop / 崩溃）时窗口跟着关。
         self.GLib.timeout_add(1000, self.poll_node)
+        # SIGINT/SIGTERM 必须走 Python signal 处理器转 idle 关窗停节点：
+        # 实测 GLib.unix_signal_add 在 PyGObject 下不生效，SIGTERM
+        # 直接杀外壳、节点成孤儿（1.0.22 真跑发现）。
         for sig in (signal.SIGINT, signal.SIGTERM):
-            self.GLib.unix_signal_add(self.GLib.PRIORITY_DEFAULT, sig,
-                                      self.on_signal)
+            signal.signal(sig, self._on_os_signal)
 
     # ----- 窗口标题跟随 document.title（CYC Core - <钱包名>）-----
     def on_title(self, view, _pspec):
@@ -489,20 +509,27 @@ class Shell:
     def poll_node(self):
         if self.closing:
             return False
+        # WebKit 初始化会覆盖 SIGTERM 处理器，周期重申注册，
+        # 保证终端 Ctrl-C / kill 能走关窗停节点而不是留孤儿。
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, self._on_os_signal)
         if self.proc is not None:
             if self.proc.poll() is not None:
                 self.closing = True
                 self.window.destroy()
                 return False
         else:
-            state, _ = probe(self.rpcport)
+            state, _ = probe(self.rpcport, self.datadir)
             if state == 'down':
                 self.closing = True
                 self.window.destroy()
                 return False
         return True
 
-    def on_signal(self):
+    def _on_os_signal(self, _signum, _frame):
+        self.GLib.idle_add(self._shutdown_idle)
+
+    def _shutdown_idle(self):
         self.shutdown()
         return False
 
@@ -535,7 +562,7 @@ class Shell:
             if self.proc is not None:
                 if self.proc.poll() is not None:
                     break
-            elif probe(self.rpcport)[0] == 'down':
+            elif probe(self.rpcport, self.datadir)[0] == 'down':
                 break
             self.pump()
             time.sleep(0.1)
@@ -555,7 +582,7 @@ class Shell:
                 self.proc.wait(timeout=3)
             except Exception:
                 pass
-        elif self.proc is None and probe(self.rpcport)[0] != 'down':
+        elif self.proc is None and probe(self.rpcport, self.datadir)[0] != 'down':
             print('warning: the reused node did not stop; '
                   'stop it with: bin/cyc-cli stop', file=sys.stderr)
 
@@ -565,7 +592,27 @@ class Shell:
 
     def run(self):
         self.window.show_all()
+        # UI 令牌 cookie 注入：敏感 /api 与备份下载自动带上
+        token = read_ui_token(self.datadir)
+        if token:
+            try:
+                import gi
+                try:
+                    gi.require_version('Soup', '3.0')   # WebKit2 4.1
+                except ValueError:
+                    gi.require_version('Soup', '2.4')   # WebKit2 4.0
+                from gi.repository import Soup
+                cookie = Soup.Cookie.new('CYC_UI_TOKEN', token,
+                                         '127.0.0.1', '/', 86400)
+                self.context.get_cookie_manager().add_cookie(
+                    cookie, None, None, None)
+            except Exception as e:
+                # 注入失败挖矿/发送会被拒，必须可见不能静默吞
+                print(f'warning: UI token injection failed: {e}',
+                      file=sys.stderr)
         self.view.load_uri(self.origin + '/')
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, self._on_os_signal)
         self.Gtk.main()
         return 0
 
@@ -595,7 +642,7 @@ def main(argv=None):
                     'cyc-qt needs a desktop session; '
                     'use bin/cycd for a headless node.')
 
-    state, node_state = probe(rpcport)
+    state, node_state = probe(rpcport, datadir)
     proc = None
     if state == 'other':
         return fail(
@@ -611,15 +658,40 @@ def main(argv=None):
                 f'with a different data directory (port {rpcport}).\n'
                 f'Stop it first, or use another port: '
                 f'bin/cyc-qt -rpcport=38432')
-        # 复用已跑节点开窗，不起第二个。
-    else:
+        running_version = str((node_state or {}).get('version') or '')
+        if running_version != VERSION:
+            # 旧版节点（含旧外壳崩溃留下的孤儿，如 1.0.15）不能复用：
+            # 它带着旧同步 bug（卡 60 块），新外壳开窗也只是看旧节点。
+            # 先优雅停掉旧节点，再起本版节点，数据目录不变不丢钱包。
+            print(f'stopping old CYC node {running_version or "?"} '
+                  f'to start {VERSION}...', file=sys.stderr)
+            if not rpc_stop(rpcport, datadir):
+                return fail(
+                    f'error: an old CYC node ({running_version}) is '
+                    f'running and did not accept the stop request.\n'
+                    f'Stop it first (bin/cyc-cli stop), then reopen '
+                    f'cyc-qt.')
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                if probe(rpcport, datadir)[0] == 'down':
+                    break
+                time.sleep(0.25)
+            else:
+                return fail(
+                    f'error: old CYC node ({running_version}) did not '
+                    f'stop within 30 seconds.\nStop it first '
+                    f'(bin/cyc-cli stop), then reopen cyc-qt.')
+            state = 'down'
+        # 同版本已跑节点复用开窗，不起第二个。
+    if state != 'cyc' or str((node_state or {}).get('version')
+                             or '') != VERSION:
         cycd = find_cycd()
         if not cycd:
             return fail('error: cannot find cycd.py next to the '
                         'cyc-qt shell. Keep the extracted CYC-Core '
                         'folder intact (bin/ next to lib/).')
         proc = start_node(cycd, passthrough, datadir, rpcport)
-        if not wait_node_up(rpcport, proc):
+        if not wait_node_up(rpcport, proc, datadir):
             exited = proc.poll() is not None
             if not exited:
                 try:

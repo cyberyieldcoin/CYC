@@ -10,7 +10,7 @@
 import hashlib, os, re, sys, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIST_NAME = 'CYC-Core-1.0.0-win64'
+DIST_NAME = 'CYC-Core-1.0.15-win64'
 DIST = os.path.join(ROOT, DIST_NAME)
 ZIP = os.path.join(ROOT, DIST_NAME + '.zip')
 RESULTS = []
@@ -176,7 +176,7 @@ def main():
     # Mac 包只验结构（不钉死大小/SHA：三包整合时 Mac 合法重打，
     # 钉死期望值必然过期；完整性由包内 SHA256SUMS 自洽保证，
     # Mac 包本身由 package_tests.py 验收）。
-    mac_zip = os.path.join(ROOT, 'CYC-Core-1.0.0-arm64-apple-darwin.zip')
+    mac_zip = os.path.join(ROOT, 'CYC-Core-1.0.15-arm64-apple-darwin.zip')
     mac_ok = os.path.isfile(mac_zip) and os.path.getsize(mac_zip) > 0
     mac_names = []
     if mac_ok:

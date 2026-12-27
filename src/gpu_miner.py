@@ -322,10 +322,8 @@ def _load_opencl():
         raise GpuError('GPU mining unavailable: ctypes is missing from this '
                        'Python build (%s). Reinstall CYC Core from the '
                        'official package.' % e)
-    override = os.environ.get('CYC_OPENCL_LIB')
-    if override:
-        candidates = [override]
-    elif sys.platform == 'win32':
+    # 不接受环境变量指定任意 CDLL 路径（投毒面），只用系统运行时。
+    if sys.platform == 'win32':
         candidates = ['OpenCL.dll']
     elif sys.platform == 'darwin':
         candidates = ['/System/Library/Frameworks/OpenCL.framework/OpenCL']
@@ -682,7 +680,7 @@ class _OpenCLMiner:
                     attempts += count
                     nonce += count
                     # 自适应批大小：目标约 0.2 秒/批，停挖响应快、计数新鲜
-                    batch = int(max(1 << 14, min(1 << 25,
+                    batch = int(max(1 << 14, min(1 << 22,
                                                   batch * 0.2 / elapsed)))
                     if result[1]:
                         emit('F %d %d' % (result[0], attempts))
@@ -741,6 +739,10 @@ def _metal_source_path(datadir=None):
     return candidates[0]
 
 
+def _sanitize_device_name(name):
+    clean = ''.join(c for c in str(name) if c.isprintable() and c not in '\r\n')
+    return clean[:128] or 'GPU'
+
 def ensure_metal_helper(datadir):
     """首次用 xcrun swiftc 编译 metal-miner.swift 并缓存到数据目录
     （源码哈希变化自动重编，同 mac-shell.swift 模式）。返回二进制路径。
@@ -753,17 +755,31 @@ def ensure_metal_helper(datadir):
     with open(src, 'rb') as f:
         digest = hashlib.sha256(f.read()).hexdigest()[:16]
     cache = os.path.join(datadir, 'gpu-cache')
-    os.makedirs(cache, exist_ok=True)
+    os.makedirs(cache, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(cache, 0o700)
+    except OSError:
+        pass
     binary = os.path.join(cache, 'metal-miner-' + digest)
-    if os.path.isfile(binary) and os.access(binary, os.X_OK):
-        return binary
+    sidecar = binary + '.sha256'
+    if os.path.isfile(binary) and not os.path.islink(binary) \
+            and os.access(binary, os.X_OK):
+        try:
+            with open(binary, 'rb') as f:
+                cur = hashlib.sha256(f.read()).hexdigest()
+            with open(sidecar) as f:
+                if f.read().strip() == cur:
+                    return binary
+        except OSError:
+            pass  # 哈希对不上就重编，不执行被替换的缓存二进制
     xcrun = '/usr/bin/xcrun'
     if not os.path.isfile(xcrun):
         raise GpuError('GPU mining unavailable: Apple Command Line Tools '
                        'are required for Metal GPU mining. Run '
                        '"xcode-select --install" in Terminal, then restart '
                        'CYC Core.')
-    tmp = binary + '.tmp-%d' % os.getpid()
+    import uuid
+    tmp = binary + '.tmp-' + uuid.uuid4().hex
     try:
         proc = subprocess.run(
             [xcrun, 'swiftc', '-O', '-o', tmp, src,
@@ -782,8 +798,13 @@ def ensure_metal_helper(datadir):
         tail = (proc.stdout or '').strip().splitlines()[-5:]
         raise GpuError('GPU mining unavailable: Metal helper compile '
                        'failed: ' + ' | '.join(tail)[:800])
-    os.chmod(tmp, 0o755)
+    os.chmod(tmp, 0o700)
     os.replace(tmp, binary)
+    with open(binary, 'rb') as f:
+        digest_bin = hashlib.sha256(f.read()).hexdigest()
+    with open(sidecar, 'w') as f:
+        f.write(digest_bin + '\n')
+    os.chmod(sidecar, 0o600)
     return binary
 
 
@@ -833,7 +854,7 @@ def materialize_self(datadir):
     GPU worker 子进程从数据目录启动，避开 .app 隔离路径问题。
     metal-miner.swift 一并物化：物化后的本文件在数据目录里找它
     编译 Metal helper（Mac 检测子进程走这条路）。"""
-    os.makedirs(datadir, exist_ok=True)
+    os.makedirs(datadir, mode=0o700, exist_ok=True)
     path = None
     for src_name, dst_name in ((os.path.abspath(__file__), '.gpu-miner.py'),
                                (_metal_source_path(), 'metal-miner.swift')):
@@ -850,8 +871,11 @@ def materialize_self(datadir):
                     continue
         except OSError:
             pass
-        tmp = dst + '.tmp'
-        with open(tmp, 'wb') as f:
+        import uuid
+        tmp = dst + '.tmp-' + uuid.uuid4().hex
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        with os.fdopen(fd, 'wb') as f:
             f.write(content)
         os.replace(tmp, dst)
         if path is None:
@@ -875,19 +899,38 @@ def _emit(line):
 
 
 def worker_main():
-    job = json.loads(sys.stdin.readline())
-    prefix = base64.b64decode(job['prefix'])
-    suffix = base64.b64decode(job['suffix'])
-    target = bytes.fromhex(job['target'])
-    start = int(job['start'])
-    nonce_max = int(job.get('nonce_max') or 0xFFFFFFFF)
-    gpu_index = int(job.get('gpu_index') or 0)
+    line = sys.stdin.readline(65536)
+    if len(line) >= 65536:
+        raise GpuError('GPU mining failed: job too large')
+    job = json.loads(line)
+    if not isinstance(job, dict):
+        raise GpuError('GPU mining failed: invalid job')
+    prefix = base64.b64decode(job['prefix'], validate=True)
+    suffix = base64.b64decode(job['suffix'], validate=True)
+    if len(prefix) > 1024 or len(suffix) > 1024:
+        raise GpuError('GPU mining failed: header too large')
+    target_hex = job['target']
+    if not isinstance(target_hex, str) or len(target_hex) != 64:
+        raise GpuError('GPU mining failed: target must be 32 bytes hex')
+    target = bytes.fromhex(target_hex)
+    def _int_field(name, default=None):
+        v = job.get(name, default)
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise GpuError('GPU mining failed: %s must be an integer' % name)
+        return v
+    start = _int_field('start')
+    nonce_max = _int_field('nonce_max', 0xFFFFFFFF)
+    gpu_index = _int_field('gpu_index', 0)
+    if not (0 <= start <= nonce_max <= 0xFFFFFFFF):
+        raise GpuError('GPU mining failed: nonce range out of bounds')
+    if not (0 <= gpu_index <= 63):
+        raise GpuError('GPU mining failed: gpu_index out of bounds')
     if sys.platform == 'darwin':
         raise GpuError('GPU mining unavailable: on macOS the GPU worker is '
                        'the Metal helper, not the OpenCL worker')
     miner = _OpenCLMiner(gpu_index)
     try:
-        _emit('G ' + miner.device['name'])
+        _emit('G ' + _sanitize_device_name(miner.device['name']))
         miner.run(prefix, suffix, target, start, nonce_max, _emit)
     finally:
         miner.close()

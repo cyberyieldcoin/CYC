@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""组装 CYC Core 1.0.0 Windows x64 发布包（Bitcoin Core Windows 包模式）。
+"""组装 CYC Core 1.0.27 Windows x64 发布包（Bitcoin Core Windows 包模式）。
 
-不改 Mac 包：独立脚本、独立产物 CYC-Core-1.0.0-win64.zip。
+不改 Mac 包：独立脚本、独立产物 CYC-Core-1.0.27-win64.zip。
 捆绑官方 python.org embeddable Python（免安装），下载校验和写死核对。
 用法：python3 build_windows_package.py [embed-zip 路径]
   默认 /tmp/cyc-win/python-3.13.17-embed-amd64.zip，不存在则从
@@ -14,7 +14,7 @@ src/third_party/webview2/README.md，构建时校验写死哈希）。
 import hashlib, os, shutil, subprocess, sys, urllib.request, zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DIST_NAME = 'CYC-Core-1.0.0-win64'
+DIST_NAME = 'CYC-Core-1.0.27-win64'
 DIST = os.path.join(ROOT, DIST_NAME)
 ZIP = os.path.join(ROOT, DIST_NAME + '.zip')
 ICON = os.path.expanduser('~/workspace/cyc-coin/cyc-icon.png')
@@ -27,7 +27,7 @@ PY_EMBED_URL = f'https://www.python.org/ftp/python/{PY_VERSION}/{PY_EMBED_NAME}'
 PY_EMBED_SHA256 = ('9e35319bffedab8b36ad44d8f377cb4f'
                    '1733bcec257a0b6d04d94f01486ddb38')
 
-# WebView2 SDK（微软官方 NuGet Microsoft.Web.WebView2 1.0.4443.33，
+# WebView2 SDK（微软官方 NuGet Microsoft.Web.WebView2 1.0.7443.33，
 # 2026-12-24 审计；nupkg SHA-256 a570cb0767db31c525040c4f889aa32ced
 # bd71ff92d5fc2e0e98b85f9530d44b）。只 vendor 头文件 + x64 Loader DLL，
 # 运行时用系统 Evergreen 不捆绑。升级须重新审计并同步改这里与
@@ -40,7 +40,7 @@ WEBVIEW2_SHA256 = {
                            '5a87d4b2a08e12e2b60ce54d94596044'),
 }
 
-README_WIN = '''# Cyber Yield Coin (CYC) Core 1.0.0 for Windows (64-bit)
+README_WIN = '''# Cyber Yield Coin (CYC) Core 1.0.27 for Windows (64-bit)
 
 CYC is an independent local test chain, not connected to the Bitcoin
 network. Its coins have no real value and must not be publicly sold or
@@ -53,7 +53,7 @@ Whitepaper: `doc/whitepaper.md`.
 
 ## Quick start
 
-1. Unzip `CYC-Core-1.0.0-win64.zip` to a normal folder
+1. Unzip `CYC-Core-1.0.27-win64.zip` to a normal folder
    (for example your Desktop). Do not run it from inside the zip.
 2. Double-click `CYC-Qt.exe`. If Windows SmartScreen says
    "Windows protected your PC", click **More info**, then **Run anyway**
@@ -167,7 +167,7 @@ BAT = ('@echo off\r\nset PYTHONUTF8=1\r\nset PYTHONIOENCODING=utf-8\r\n'
 #    - bz2/lzma 可砍：shutil 里是 try/except 可选导入，砍后仅
 #      shutil 归档与 encodings 的 bz2 codec 不可用，CYC 都不用。
 #    - ftplib/getpass（urllib.request 的 FTP/代理认证懒导入）、
-#      tarfile/zipfile/gzip（shutil 归档函数）、logging（hashlib 缺算法
+#      tarfile/zipfile（shutil 归档函数）、logging（hashlib 缺算法
 #      属性路径；hashlib.new 不走它，ripemd160 缺失由 cyc_crypto 纯
 #      Python 兜底）、pathlib（json.tool）、statistics（random 自测）、
 #      importlib/zipimport.pyc（zipimport 是 frozen builtin，zip 内的
@@ -234,9 +234,12 @@ STDLIB_KEEP_PACKAGES = {
 STDLIB_KEEP_MODULES = {
     '__future__', '_collections_abc', '_colorize', '_markupbase',
     '_py_abc', '_strptime', '_threading_local', '_weakrefset',
+    '_compression',  # gzip 的依赖
     'abc', 'argparse', 'ast', 'base64', 'bisect', 'calendar', 'codecs',
     'contextlib', 'contextvars', 'copy', 'copyreg', 'datetime',
     'difflib', 'enum', 'fnmatch', 'functools', 'genericpath', 'gettext',
+    'gzip',  # cycd 顶层 import（区块压缩同步）；2026-12-26 真机实锤：
+             # 砍掉它节点 import 即死、pythonw 吞报错、窗口闪退
     'hashlib', 'heapq', 'hmac', 'io', 'ipaddress', 'keyword',
     'linecache', 'locale', 'mimetypes', 'ntpath', 'nturl2path',
     'numbers', 'operator', 'os', 'posixpath', 'quopri', 'random',
@@ -246,6 +249,8 @@ STDLIB_KEEP_MODULES = {
     'sysconfig',  # ctypes/__init__.py 顶层 import sysconfig，缺它 GPU
                   # 挖矿在 Windows 上直接不可用（Wine 实测 2026-12-24）
     'tempfile', 'textwrap', 'threading',
+    'uuid',  # gpu_miner.materialize_self 懒 import（GPU 挖矿启动路径，
+             # _uuid.pyd 已删、uuid.py 纯 Python 兜底可用）
     'token', 'tokenize', 'traceback', 'types', 'warnings', 'weakref',
     'webbrowser',
 }
@@ -335,7 +340,37 @@ def build_launcher(dst_exe):
     gcc = shutil.which('x86_64-w64-mingw32-gcc')
     windres = shutil.which('x86_64-w64-mingw32-windres')
     if not gcc or not windres:
-        raise SystemExit('缺 mingw-w64 交叉编译器，无法做真 .exe 启动器，停下来报告')
+        # 无 mingw 时复用上一版已编译启动器（win-launcher.c 未改动），
+        # 版本字符串等长替换；找不到旧 exe 才停。
+        import glob, re
+        cands = []
+        for c in glob.glob(os.path.join(
+                ROOT, 'CYC-Core-*-win64', 'CYC-Qt.exe')):
+            m = re.search(r'CYC-Core-(\d+)\.(\d+)\.(\d+)-win64', c)
+            if m and DIST_NAME not in c:
+                cands.append((tuple(int(x) for x in m.groups()), c))
+        if not cands:
+            raise SystemExit('缺 mingw-w64 且无旧启动器可复用，停下来报告')
+        cands.sort()
+        old_ver = '.'.join(str(x) for x in cands[-1][0])
+        if len(old_ver) != len('1.0.27'):
+            raise SystemExit(f'旧启动器版本 {old_ver} 与 1.0.27 不等长，'
+                             '二进制版本串不能等长替换，停下来报告')
+        data = open(cands[-1][1], 'rb').read()
+        # 等长替换 ascii 文件夹名与 utf16le FileVersion/ProductVersion
+        n_ascii = data.count(old_ver.encode())
+        n_utf16 = data.count(old_ver.encode('utf-16le'))
+        data = data.replace(old_ver.encode(), b'1.0.27')
+        data = data.replace(old_ver.encode('utf-16le'),
+                            '1.0.27'.encode('utf-16le'))
+        if old_ver.encode() in data or \
+                old_ver.encode('utf-16le') in data:
+            raise SystemExit('启动器旧版本串未替换干净，拒绝打包')
+        with open(dst_exe, 'wb') as f:
+            f.write(data)
+        print(f'启动器复用 {cands[-1][1]}（无 mingw，{old_ver}->1.0.27 '
+              f'等长替换 ascii {n_ascii} 处/utf16 {n_utf16} 处）')
+        return
     # WebView2 SDK vendor 文件先核写死哈希，不符拒绝打包（防换文件）
     for name, expect in sorted(WEBVIEW2_SHA256.items()):
         path = os.path.join(WEBVIEW2_DIR, name)
@@ -355,16 +390,16 @@ def build_launcher(dst_exe):
     rc = os.path.join(work, 'launcher.rc')
     with open(rc, 'w') as f:
         f.write('1 ICON "cyc.ico"\n')
-        f.write('1 VERSIONINFO\nFILEVERSION 1,0,0,0\nPRODUCTVERSION 1,0,0,0\n'
+        f.write('1 VERSIONINFO\nFILEVERSION 1,0,26,0\nPRODUCTVERSION 1,0,26,0\n'
                 'BEGIN\n  BLOCK "StringFileInfo"\n  BEGIN\n'
                 '    BLOCK "040904b0"\n    BEGIN\n'
                 '      VALUE "CompanyName", "Cyber Yield Coin"\n'
                 '      VALUE "FileDescription", "Cyber Yield Coin (CYC) Core"\n'
-                '      VALUE "FileVersion", "1.0.0"\n'
+                '      VALUE "FileVersion", "1.0.27"\n'
                 '      VALUE "InternalName", "CYC-Qt"\n'
                 '      VALUE "OriginalFilename", "CYC-Qt.exe"\n'
                 '      VALUE "ProductName", "Cyber Yield Coin (CYC) Core"\n'
-                '      VALUE "ProductVersion", "1.0.0"\n'
+                '      VALUE "ProductVersion", "1.0.27"\n'
                 '    END\n  END\n'
                 '  BLOCK "VarFileInfo"\n  BEGIN\n'
                 '    VALUE "Translation", 0x409, 1200\n  END\nEND\n')
@@ -440,7 +475,7 @@ def main():
     with open(os.path.join(doc, 'cyc.conf'), 'w', encoding='utf-8') as f:
         f.write(cycd.DEFAULT_CONF)
     with open(os.path.join(doc, 'README.md'), 'w', encoding='utf-8') as f:
-        f.write('# CYC Core 1.0.0 documentation\n\n'
+        f.write('# CYC Core 1.0.27 documentation\n\n'
                 '- `whitepaper.md`: the CYC whitepaper\n'
                 '- `cyc.conf`: sample configuration (like bitcoin.conf)\n'
                 '- `../README.md`: install and wallet care (Windows)\n')

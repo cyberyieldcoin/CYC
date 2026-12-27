@@ -51,7 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var shutdownCompletions: [() -> Void] = []
 
     private var downloads: [ObjectIdentifier: WKDownload] = [:]
+    private var downloadTargets: [ObjectIdentifier: (temp: URL, final: URL)] = [:]
     private var lockFD: Int32 = -1
+    private var lockFailed = false
 
     init(appDir: String, iconPath: String) {
         self.appDir = appDir
@@ -77,8 +79,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         if !acquireSingleInstanceLock() {
             allowTerminateNow = true
-            showAlert(title: "CYC Core 已在运行",
-                      message: "CYC Core 窗口已经打开。请切换到已有窗口，不要重复打开。")
+            if lockFailed {
+                showAlert(title: "CYC Core 无法启动",
+                          message: "无法创建单实例锁。请检查 ~/Library/Application Support/CYC-Qt 权限后重试。钱包和链数据不会丢。")
+            } else {
+                showAlert(title: "CYC Core 已在运行",
+                          message: "CYC Core 窗口已经打开。请切换到已有窗口，不要重复打开。")
+            }
             NSApp.terminate(nil)
             return
         }
@@ -100,15 +107,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
     }
 
+    private func ensurePrivateCacheDir() {
+        try? FileManager.default.createDirectory(
+            atPath: cacheDir, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o700], ofItemAtPath: cacheDir)
+    }
+
+    private var uiToken: String? {
+        let path = NSHomeDirectory()
+            + "/Library/Application Support/CYC/.ui-token"
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8)
+        else { return nil }
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? nil : token
+    }
+
     private func acquireSingleInstanceLock() -> Bool {
-        try? FileManager.default.createDirectory(atPath: cacheDir,
-                                                 withIntermediateDirectories: true)
+        ensurePrivateCacheDir()
         let lockPath = cacheDir + "/shell.lock"
-        if !FileManager.default.fileExists(atPath: lockPath) {
-            _ = FileManager.default.createFile(atPath: lockPath, contents: nil)
-        }
-        lockFD = open(lockPath, O_RDWR)
-        if lockFD < 0 { return true } // 锁文件打不开不阻断启动
+        lockFD = open(lockPath, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
+        if lockFD < 0 { lockFailed = true; return false }
         // flock 随进程退出自动释放，不留陈旧锁。
         return flock(lockFD, LOCK_EX | LOCK_NB) == 0
     }
@@ -168,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     @objc private func showAbout(_ sender: Any?) {
         var options: [NSApplication.AboutPanelOptionKey: Any] = [
             .applicationName: "CYC Core",
-            .applicationVersion: "1.0.0",
+            .applicationVersion: "1.0.27",
             .version: "",
         ]
         if let icon = NSImage(contentsOfFile: iconPath) {
@@ -268,18 +288,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         var request = URLRequest(url: url)
         // 防 WebView 缓存旧版 ui.html（升级后界面不更新）。
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        webView.load(request)
+        // UI 令牌经 cookie 注入（JS 读不到 HttpOnly 语义由节点校验；
+        // 敏感 /api 与备份下载自动带上，回环来源本身不再当身份）。
+        if let token = uiToken,
+           let cookie = HTTPCookie(properties: [
+               .domain: internalHost, .path: "/",
+               .name: "CYC_UI_TOKEN", .value: token,
+               .expires: Date().addingTimeInterval(86400),
+           ]) {
+            webView.configuration.websiteDataStore.httpCookieStore
+                .setCookie(cookie) { [weak self] in
+                    self?.webView.load(request)
+                }
+        } else {
+            webView.load(request)
+        }
     }
 
     // MARK: - 节点探活 / 拉起
 
-    /// healthy = 界面真能打开（含 Balances）；responded = 有 HTTP 应答。
+    /// healthy = 带本机 UI 令牌验明是当前版节点（whoami）；
+    /// responded = 有 HTTP 应答。任一本地进程抢占端口冒充界面过不了。
     private func probeHealth(completion: @escaping (Bool, Bool) -> Void) {
-        guard let url = URL(string: internalBase + "/") else {
+        guard let url = URL(string: internalBase + "/api/whoami") else {
             completion(false, false)
             return
         }
         var request = URLRequest(url: url)
+        if let token = uiToken {
+            request.setValue(token, forHTTPHeaderField: "X-CYC-Token")
+        }
         request.timeoutInterval = 2
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let config = URLSessionConfiguration.ephemeral
@@ -289,9 +327,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         session.dataTask(with: request) { data, response, _ in
             let responded = response is HTTPURLResponse
             var healthy = false
-            if let data = data,
+            if let http = response as? HTTPURLResponse, http.statusCode == 200,
+               let data = data,
                let body = String(data: data, encoding: .utf8) {
-                healthy = body.contains("Balances")
+                healthy = body.contains("\"1.0.27\"")
             }
             DispatchQueue.main.async { completion(healthy, responded) }
             session.finishTasksAndInvalidate()
@@ -306,13 +345,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                         + "钱包和链数据不在这个文件夹里，删掉不会丢币。")
             return
         }
-        try? FileManager.default.createDirectory(atPath: cacheDir,
-                                                 withIntermediateDirectories: true)
+        ensurePrivateCacheDir()
         let logPath = cacheDir + "/node.log"
-        if !FileManager.default.fileExists(atPath: logPath) {
-            _ = FileManager.default.createFile(atPath: logPath, contents: nil)
-        }
-        nodeLogHandle = FileHandle(forUpdatingAtPath: logPath)
+        let logFD = open(logPath, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW,
+                         0o600)
+        nodeLogHandle = logFD >= 0
+            ? FileHandle(fileDescriptor: logFD, closeOnDealloc: true) : nil
         if let handle = nodeLogHandle {
             _ = try? handle.seekToEnd()
         }
@@ -320,9 +358,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = [nodeScript] // 不带 -open-browser：原生窗口就是界面
-        var env = ProcessInfo.processInfo.environment
+        // 环境白名单：PYTHONPATH/PYTHONHOME/DYLD_* 等投毒变量不进节点。
+        var env: [String: String] = [:]
+        for key in ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR",
+                    "LANG", "LC_ALL"] {
+            if let value = ProcessInfo.processInfo.environment[key] {
+                env[key] = value
+            }
+        }
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONNOUSERSITE"] = "1"
         process.environment = env
         process.currentDirectoryURL = URL(fileURLWithPath: appDir)
         process.standardInput = FileHandle.nullDevice
@@ -475,6 +521,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         request.httpMethod = "POST"
         request.timeoutInterval = 3
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let token = uiToken {
+            request.setValue(token, forHTTPHeaderField: "X-CYC-Token")
+        }
         request.httpBody = Data("{\"method\":\"stop\",\"params\":[]}".utf8)
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
@@ -525,15 +574,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if navigationAction.shouldPerformDownload {
-            decisionHandler(.download)
-            return
-        }
         guard let url = navigationAction.request.url else {
-            decisionHandler(.allow)
+            decisionHandler(.cancel)
             return
         }
-        if isInternalURL(url) || url.scheme == "about" || url.scheme == "data" {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(isInternalURL(url) ? .download : .cancel)
+            return
+        }
+        if isInternalURL(url) || url.scheme == "about" {
             decisionHandler(.allow)
         } else if url.scheme == "http" || url.scheme == "https" {
             // 外部链接不冲掉钱包界面，交系统浏览器。
@@ -549,13 +598,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         // /api/backup 返回 Content-Disposition: attachment，必须走下载
         // （其 Content-Type 是 JSON，canShowMIMEType 为 true，光靠它不够）。
+        guard let url = navigationResponse.response.url, isInternalURL(url)
+        else {
+            decisionHandler(.cancel)
+            return
+        }
         if let http = navigationResponse.response as? HTTPURLResponse,
            let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
            disposition.lowercased().contains("attachment") {
             decisionHandler(.download)
             return
         }
-        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction,
@@ -606,6 +660,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if shutdownInProgress || allowTerminateNow || !uiLoaded { return }
+        loadUI()
+    }
+
     // MARK: - 下载：原生保存对话框（wallet.dat 备份）
 
     func download(_ download: WKDownload,
@@ -616,15 +675,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         panel.title = "Backup Wallet"
         panel.prompt = "Save"
         panel.message = "wallet.dat 含全部私钥，只能存本机，切勿发送给任何人。"
-        panel.nameFieldStringValue = suggestedFilename.isEmpty
-            ? "wallet.dat" : suggestedFilename
+        panel.nameFieldStringValue = "wallet.dat"  // 不信 suggestedFilename
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        let finish: (NSApplication.ModalResponse) -> Void = { response in
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             if response == .OK, let url = panel.url {
-                // WKDownload 要求目标不存在；保存面板已让用户确认覆盖。
-                try? FileManager.default.removeItem(at: url)
-                completionHandler(url)
+                // 先下载到同目录临时文件，成功才替换原备份：
+                // 下载失败不许把旧备份先删掉。
+                let temp = url.deletingLastPathComponent()
+                    .appendingPathComponent(
+                        ".wallet.dat.cyc-download-" + UUID().uuidString)
+                self?.downloadTargets[ObjectIdentifier(download)] =
+                    (temp: temp, final: url)
+                completionHandler(temp)
             } else {
                 completionHandler(nil)
             }
@@ -638,11 +701,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     func downloadDidFinish(_ download: WKDownload) {
         downloads.removeValue(forKey: ObjectIdentifier(download))
+        guard let target = downloadTargets.removeValue(
+            forKey: ObjectIdentifier(download)) else { return }
+        do {
+            if FileManager.default.fileExists(atPath: target.final.path) {
+                try FileManager.default.removeItem(at: target.final)
+            }
+            try FileManager.default.moveItem(at: target.temp,
+                                             to: target.final)
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600], ofItemAtPath: target.final.path)
+        } catch {
+            try? FileManager.default.removeItem(at: target.temp)
+            showAlert(title: "备份保存失败",
+                      message: "wallet.dat 没有保存成功（原备份未动）。请重新点 Backup Wallet 再试一次。")
+        }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error,
                   resumeData: Data?) {
         downloads.removeValue(forKey: ObjectIdentifier(download))
+        if let target = downloadTargets.removeValue(
+            forKey: ObjectIdentifier(download)) {
+            try? FileManager.default.removeItem(at: target.temp)
+        }
         if (error as NSError).code == NSURLErrorCancelled { return }
         showAlert(title: "备份保存失败",
                   message: "wallet.dat 没有保存成功。请重新点 Backup Wallet 再试一次。")
@@ -669,6 +751,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                  runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping () -> Void) {
+        guard let url = frame.request.url, isInternalURL(url) else {
+            completionHandler(); return
+        }
         let alert = NSAlert()
         alert.messageText = message
         alert.addButton(withTitle: "OK")
@@ -679,6 +764,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                  runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping (Bool) -> Void) {
+        guard let url = frame.request.url, isInternalURL(url) else {
+            completionHandler(false); return
+        }
         let alert = NSAlert()
         alert.messageText = message
         alert.addButton(withTitle: "OK")
@@ -693,6 +781,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                  defaultText: String?,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping (String?) -> Void) {
+        guard let url = frame.request.url, isInternalURL(url) else {
+            completionHandler(nil); return
+        }
         let alert = NSAlert()
         alert.messageText = prompt
         alert.addButton(withTitle: "OK")

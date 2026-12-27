@@ -213,6 +213,8 @@ def b58check_encode(payload: bytes) -> str:
     return b58encode(payload + double_sha256(payload)[:4])
 
 def b58check_decode(s: str) -> bytes:
+    if not isinstance(s, str) or len(s) > 128:
+        raise ValueError('Base58Check 长度错误')
     raw = b58decode(s.strip())
     if len(raw) < 5:
         raise ValueError('Base58Check 长度错误')
@@ -228,6 +230,8 @@ def privkey_to_address(priv: int) -> str:
     return pubkey_to_address(privkey_to_pubkey_bytes(priv))
 
 def validate_address(addr: str) -> bool:
+    if not isinstance(addr, str) or not 26 <= len(addr) <= 35:
+        return False
     try:
         payload = b58check_decode(addr)
         return len(payload) == 21 and payload[0] == ADDRESS_VERSION

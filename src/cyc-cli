@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """cyc-cli：CYC Core 命令行（相当于 bitcoin-cli）。用法：cyc-cli getblockcount"""
 import argparse, base64, json, os, sys, urllib.request, urllib.error
-VERSION = '1.0.0'
+VERSION = '1.0.27'
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='cyc-cli',

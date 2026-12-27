@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """cyc-wallet：CYC 钱包工具（相当于 bitcoin-wallet）。不打印私钥。"""
 import argparse, json, os, sys
-VERSION = '1.0.0'
+VERSION = '1.0.27'
 _here = os.path.dirname(os.path.abspath(__file__))
 for _cand in (_here, os.path.join(_here, '..', 'lib', 'cyc'),
               os.path.join(_here, '..', 'CYC-Qt.app', 'Contents', 'MacOS')):

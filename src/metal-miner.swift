@@ -290,17 +290,26 @@ private func detect() -> Never {
 // ---------------- 挖矿 ----------------
 
 private func hexDecode(_ hex: String) -> [UInt8] {
+    // 严格校验：偶数长度、全 hex 字符，否则直接失败（不静默丢字节）。
+    if hex.count % 2 != 0
+        || !hex.allSatisfy({ $0.isHexDigit }) {
+        fail("GPU mining failed: target is not valid hex")
+    }
     var out: [UInt8] = []
     var idx = hex.startIndex
     while idx < hex.endIndex {
-        let next = hex.index(idx, offsetBy: 2, limitedBy: hex.endIndex)
-            ?? hex.endIndex
-        if let byte = UInt8(hex[idx..<next], radix: 16) {
-            out.append(byte)
-        }
+        let next = hex.index(idx, offsetBy: 2)
+        out.append(UInt8(hex[idx..<next], radix: 16)!)
         idx = next
     }
     return out
+}
+
+private func sanitizeDeviceName(_ name: String) -> String {
+    let clean = String(name.unicodeScalars.filter {
+        !CharacterSet.controlCharacters.contains($0)
+    })
+    return String(clean.prefix(128))
 }
 
 private func mine() -> Never {
@@ -315,15 +324,26 @@ private func mine() -> Never {
           let targetHex = job["target"] as? String else {
         fail("GPU mining failed: invalid job from node")
     }
+    if line.count > 65536 || prefixB64.count > 2048
+        || suffixB64.count > 2048 || targetHex.count != 64 {
+        fail("GPU mining failed: job fields out of bounds")
+    }
     let prefix = [UInt8](prefixData)
     let suffix = [UInt8](suffixData)
+    if prefix.count > 1024 || suffix.count > 1024 {
+        fail("GPU mining failed: header too large")
+    }
     let targetWords = wordsBE(hexDecode(targetHex))
     if targetWords.count != 8 {
         fail("GPU mining failed: target must be 32 bytes")
     }
-    let start = (job["start"] as? NSNumber)?.int64Value ?? 0
+    let start = (job["start"] as? NSNumber)?.int64Value ?? -1
     let nonceMax = (job["nonce_max"] as? NSNumber)?.int64Value ?? 0xFFFF_FFFF
     let gpuIndex = (job["gpu_index"] as? NSNumber)?.intValue ?? 0
+    if start < 0 || nonceMax < start || nonceMax > 0xFFFF_FFFF
+        || gpuIndex < 0 || gpuIndex > 63 {
+        fail("GPU mining failed: nonce/gpu range out of bounds")
+    }
 
     let devices = allDevices()
     if devices.isEmpty {
@@ -338,7 +358,7 @@ private func mine() -> Never {
         fail("GPU mining unavailable: cannot create Metal command queue on "
              + device.name)
     }
-    emit("G " + device.name)
+    emit("G " + sanitizeDeviceName(device.name))
 
     var pipelines: [String: MTLComputePipelineState] = [:]
     func pipeline(digits: Int, noncePos: Int) -> MTLComputePipelineState {
@@ -434,7 +454,7 @@ private func mine() -> Never {
             nonce += count
             // 自适应批大小：目标约 0.2 秒/批，停挖响应快、计数新鲜
             batch = max(1 << 14,
-                        min(1 << 25, Int64(Double(batch) * 0.2 / elapsed)))
+                        min(1 << 22, Int64(Double(batch) * 0.2 / elapsed)))
             let result = resultBuffer.contents()
                 .bindMemory(to: UInt32.self, capacity: 2)
             if result[1] != 0 {
