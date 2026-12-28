@@ -6,6 +6,8 @@ import copy, json, os, shutil, stat, sys, threading, urllib.request, urllib.erro
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 import cycd
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_gpu; _fake_gpu.install(cycd)  # 1.0.29 GPU-only：测试假GPU出块
 from cyc_crypto import validate_address
 SAT = cycd.SAT
 RESULTS = []
@@ -40,7 +42,7 @@ def template(node, addr):
     return node._make_block_template(addr, []) if hasattr(node, '_make_block_template') else None
 
 def main():
-    check('版本1.0.15', cycd.VERSION == '1.0.24' and cycd.USER_AGENT == '/CYC Core:1.0.24/')
+    check('版本1.0.31', cycd.VERSION == '1.0.31' and cycd.USER_AGENT == '/CYC Core:1.0.31/')
     node, datadir = make_node('a', 42132, 42133)
     addr = node.state()['addresses'][0]['address']
     other = node.new_address('other')
@@ -171,8 +173,41 @@ def main():
     check('有令牌备份通过', st == 200 and b'keypool' in raw, st)
     st, _, _ = http('/api/console', {'method': 'stop', 'params': []})
     check('无令牌console拒绝', st == 400, st)
+    # 1.0.31 本机广播豁免：回环 sendrawtransaction 无令牌走业务路径
+    # （假交易被业务拒绝可以，但不能是令牌拒绝）；其他 console 方法
+    # 无令牌照旧拒；带令牌路径不回退。
+    bogus = {'version': 1, 'locktime': 0,
+             'inputs': [{'txid': 'c' * 64, 'vout': 0, 'script_sig': ''}],
+             'outputs': [{'address': addr, 'amount_sat': 10000,
+                          'script_pubkey': cycd.address_to_script(addr).hex(),
+                          'type': 'p2pkh'}]}
+    st, raw, _ = http('/api/console',
+                      {'method': 'sendrawtransaction', 'params': [bogus]})
+    check('回环无令牌广播非令牌拒绝',
+          '令牌' not in raw.decode('utf-8', 'replace'),
+          raw.decode('utf-8', 'replace')[:120])
+    st, raw, _ = http('/api/console',
+                      {'method': 'dumpprivkey', 'params': [addr]})
+    check('回环无令牌dumpprivkey仍拒',
+          st == 400 and '令牌' in raw.decode('utf-8', 'replace'), st)
+    st, raw, _ = http('/api/console',
+                      {'method': 'sendrawtransaction', 'params': [bogus]},
+                      headers={'X-CYC-Token': node.ui_token})
+    check('带令牌广播不回退',
+          '令牌' not in raw.decode('utf-8', 'replace'),
+          raw.decode('utf-8', 'replace')[:120])
+    # 非回环来源 sendrawtransaction 仍拒：伪造 handler 来源地址直测
+    # _api 门控（真局域网连接在本机 TUN 环境不可靠，逻辑同路径）。
+    _H = cycd.make_handler(node)
+    _h = object.__new__(_H)
+    _h.client_address = ('192.168.1.50', 12345)
+    _h.headers = {}
+    expect_error('非回环广播仍拒',
+                 lambda: _h._api('console',
+                                 {'method': 'sendrawtransaction',
+                                  'params': [bogus]}), '本机')
     st, raw, hdrs = http('/api/whoami', headers={'X-CYC-Token': node.ui_token})
-    check('whoami验明', st == 200 and b'1.0.24' in raw, st)
+    check('whoami验明', st == 200 and b'1.0.31' in raw, st)
     st, raw, hdrs = http('/')
     check('CSP头', 'Content-Security-Policy' in hdrs, hdrs.get('Content-Security-Policy', '')[:40])
     httpd.shutdown()

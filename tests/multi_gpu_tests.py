@@ -4,7 +4,7 @@
 
 运行：python3 tests/multi_gpu_tests.py
 覆盖：区间切分不重叠/并集完整、3 卡同时挖出块且计数合并、
-一卡失败其余继续并如实上报、CPU+多卡、Generate 多卡、
+一卡失败其余继续并如实上报、旧cpu+gpu迁移多卡、Generate 多卡、
 停挖全部 worker 无孤儿、空选明确报错、旧 gpu_index 单卡兼容、
 全部卡失败明确停挖、逐卡实时算力、UI 勾选静态检查。
 真多卡硬件算力不在本测试范围（待 king 真机验）。
@@ -168,18 +168,19 @@ def main():
               and st['mine_stats']['gpus'][1]['active'] is False
               and st['mining_gpu_indices'] == [0, 1, 2])
 
-        # ---------- 4. CPU + 多卡 ----------
+        # ---------- 4. 旧 cpu+gpu 设置迁移为纯 GPU 多卡 ----------
         set_modes({})
         block = node.mine_one_block(addr, threads=2, device='cpu+gpu',
                                     gpu_indices=[0, 2])
         recs = jobs()
         ranges = sorted((r['job']['start'], r['job']['nonce_max'])
                         for r in recs.values())
-        check('CPU+双卡挖出块且GPU区不与CPU重叠',
+        check('旧cpu+gpu迁移双卡全区间不重叠且cpu_attempts为0',
               block is not None and node.height == 3
-              and ranges[0][0] == (1 << 28)
+              and ranges[0][0] == 0
               and ranges[0][1] < ranges[1][0]
-              and ranges[-1][1] == 0xFFFFFFFF,
+              and ranges[-1][1] == 0xFFFFFFFF
+              and node.mine_stats['cpu_attempts'] == 0,
               f"ranges={ranges} cpu_attempts="
               f"{node.mine_stats['cpu_attempts']}")
 

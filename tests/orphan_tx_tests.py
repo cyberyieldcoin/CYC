@@ -15,6 +15,8 @@ import copy, json, os, shutil, socket, sys, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 import cycd
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_gpu; _fake_gpu.install(cycd)  # 1.0.29 GPU-only：测试假GPU出块
 
 fails = []
 def check(name, cond, detail=''):
@@ -23,8 +25,8 @@ def check(name, cond, detail=''):
     if not cond:
         fails.append(name)
 
-check('版本1.0.14', cycd.VERSION == '1.0.22'
-      and cycd.USER_AGENT == '/CYC Core:1.0.22/')
+check('版本1.0.31', cycd.VERSION == '1.0.31'
+      and cycd.USER_AGENT == '/CYC Core:1.0.31/')
 
 ddir = '/tmp/cyc-test-orphan-tx'
 shutil.rmtree(ddir, ignore_errors=True)

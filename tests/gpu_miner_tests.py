@@ -6,7 +6,8 @@
 本机无 GPU 时验证：内核 SHA-256 逻辑 CPU 模拟与 hashlib/_block_hash
 逐字节对照（含低难度模拟搜索命中 + CPU 复验）、OpenCL/Metal 内核源码
 静态检查、GPU 检测如实报不可用、选 GPU 明确报错不冒充、组合调度
-（假 GPU worker 走同协议）nonce 分区不重叠/计数/停挖无孤儿、CPU 回归。
+（假 GPU worker 走同协议）nonce 分区不重叠/计数/停挖无孤儿、
+只留 GPU（旧 cpu/cpu+gpu 设置迁移、无 GPU 拒绝不回退）。
 GPU 真机算力不在本测试范围（待真机开 GPU 挖看算力）。
 """
 import hashlib
@@ -182,7 +183,7 @@ def main():
         time.sleep(0.1)
     st = node.state()
     check('state含gpu/mining_device/mine_stats GPU计数',
-          'gpu' in st and st['mining_device'] == 'cpu'
+          'gpu' in st and st['mining_device'] == 'gpu'
           and st['mine_stats']['live_gpu_attempts'] == 0
           and st['gpu']['available'] == info['available'],
           f"gpu.available={st['gpu']['available']}")
@@ -191,7 +192,7 @@ def main():
           and os.path.isfile(os.path.join(datadir, 'metal-miner.swift')))
     addr = st['addresses'][0]['address']
     if not info['available']:
-        for device in ('gpu', 'cpu+gpu'):
+        for device in ('gpu', 'cpu', 'cpu+gpu'):
             try:
                 node.start_mining(addr, threads=2, device=device)
                 check(f'startmining device={device} 无GPU明确报错', False,
@@ -213,13 +214,17 @@ def main():
         check('非法device明确报错', 'unknown mining device' in str(e),
               str(e)[:80])
 
-    # UI 静态：设备选择/GPU 下拉/不可用文案/Threads 逻辑保留
+    # UI 静态：Device 固定 GPU（无下拉/CPU 选项）、无 Threads 摆设
     ui = open(os.path.join(SRC, 'ui.html'), encoding='utf-8').read()
-    check('UI设备选择与GPU下拉', 'id="m-device"' in ui and 'id="m-gpu"' in ui
-          and 'CPU+GPU' in ui and 'No GPU available' in ui
-          and 'updateGpuOptions' in ui and "device:$('m-device').value" in ui)
-    check('UI Threads按cpu_count逻辑保留', 'updateThreadOptions' in ui
-          and 's.cpu_count' in ui)
+    check('UI只留GPU无CPU选项无Threads', 'id="m-gpu"' in ui
+          and 'id="m-device"' not in ui and 'CPU+GPU' not in ui
+          and '>CPU<' not in ui and 'm-threads' not in ui
+          and 'No GPU available' in ui and 'updateGpuOptions' in ui
+          and "device:'gpu'" in ui)
+    check('旧device设置迁移为gpu',
+          [cycd.normalize_mining_device(d) for d in
+           ('cpu', 'cpu+gpu', 'gpu+cpu', 'both', '', None, 'gpu')] ==
+          ['gpu'] * 7)
 
     # 构建脚本清单
     for script in ('build_package.py', 'build_windows_package.py',
@@ -261,12 +266,14 @@ def main():
               and node.mine_stats['gpu_attempts'] > 0
               and node.mine_stats['attempts']
               == node.mine_stats['gpu_attempts'])
-        # CPU+GPU：分区不重叠（CPU 低区 / GPU 高区）
+        # 旧 cpu+gpu 设置迁移：只走 GPU 全区间，CPU 尝试恒 0
         block2 = node.mine_one_block(addr, threads=2, device='cpu+gpu')
         rec2 = json.load(open(job_file))
-        check('CPU+GPU挖出块且GPU区间不与CPU重叠',
+        check('旧cpu+gpu迁移只GPU挖且cpu_attempts为0',
               block2 is not None and node.height == 2
-              and rec2['job']['start'] == (1 << 28),
+              and rec2['job']['start'] == 0
+              and node.mine_stats['cpu_attempts'] == 0
+              and node.mine_stats['device'] == 'gpu',
               f"gpu_start={rec2['job']['start']} "
               f"cpu_attempts={node.mine_stats['cpu_attempts']} "
               f"gpu_attempts={node.mine_stats['gpu_attempts']}")
@@ -297,14 +304,26 @@ def main():
     finally:
         gpu_miner.gpu_worker_command = real_cmd
 
-    # ---------- 5. CPU 回归（临时 datadir 短时真跑） ----------
-    node3, _ = make_node('cpu')
+    # ---------- 5. 默认入口只 GPU：无 GPU 时 Generate/RPC 拒绝 ----------
+    node3, _ = make_node('nogpu')
     addr3 = node3.state()['addresses'][0]['address']
-    h1 = node3.generate_to_address(1, addr3, threads=1)
-    h2 = node3.generate_to_address(1, addr3, threads=2)
-    check('CPU挖矿回归 threads=1/2', len(h1) == 1 and len(h2) == 1
-          and node3.height == 2 and node3.validate_chain()['valid'],
-          f"height={node3.height} attempts={node3.mine_stats['attempts']}")
+    if not info['available']:
+        for name, fn in (
+                ('generate默认无GPU拒绝不回退CPU',
+                 lambda: node3.generate_to_address(1, addr3)),
+                ('generate旧cpu设置无GPU拒绝不回退CPU',
+                 lambda: node3.generate_to_address(1, addr3, device='cpu')),
+                ('RPC generatetoaddress默认无GPU拒绝',
+                 lambda: node3.rpc('generatetoaddress', [1, addr3])),
+                ('RPC startmining旧cpu无GPU拒绝',
+                 lambda: node3.rpc('startmining', [addr3, 1, 'p2pkh', 'cpu']))):
+            try:
+                fn()
+                check(name, False, '未报错（回退CPU！）')
+            except cycd.CycError as e:
+                check(name, 'GPU mining unavailable' in str(e)
+                      and node3.height == 0 and not node3.mining,
+                      str(e)[:80])
 
     passed = sum(RESULTS)
     print(f'\n{passed}/{len(RESULTS)} 通过')

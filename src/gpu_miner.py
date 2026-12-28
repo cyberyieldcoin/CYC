@@ -20,7 +20,7 @@
 - Mac 走 Metal：metal-miner.swift 随包，首次 GPU 检测/挖矿时用系统
   xcrun swiftc 编译并缓存到数据目录（同 mac-shell.swift 模式），
   M 系列集成 GPU 用 Metal compute 着色器（源码内嵌在 Swift 里）。
-- GPU worker 是独立子进程，协议与 CPU 矿工一致：
+- GPU worker 是独立子进程，协议与节点挖矿调度一致：
     stdin 第一行 JSON {"prefix": b64, "suffix": b64, "target": hex,
                         "start": int, "nonce_max": int, "gpu_index": int}
     stdout 逐行 "G <设备名>"（首行）、"C <累计尝试数>"（每批一报，
@@ -457,7 +457,7 @@ def detect_opencl():
     else:
         reason = ('GPU mining unavailable: OpenCL platform(s) found (%s) '
                   'but no GPU device. Install/update your GPU vendor '
-                  'driver, then restart CYC Core. CPU mining still works.'
+                  'driver, then restart CYC Core. Mining is GPU-only.'
                   % ', '.join(platforms))
     return {'available': False, 'backend': 'opencl', 'devices': [],
             'reason': reason}

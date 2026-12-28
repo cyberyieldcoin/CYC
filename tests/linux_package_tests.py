@@ -51,7 +51,7 @@ def main():
         'bin/cyc-qt', 'bin/cycd', 'bin/cyc-cli', 'bin/cyc-tx',
         'bin/cyc-wallet',
         'lib/cyc/cycd.py', 'lib/cyc/cyc_crypto.py', 'lib/cyc/ui.html',
-        'lib/cyc/cyc-miner-worker.py', 'lib/cyc/gpu_miner.py',
+        'lib/cyc/gpu_miner.py',
         'lib/cyc/metal-miner.swift', 'lib/cyc/linux-shell.py',
         'lib/cyc/cyc-cli.py',
         'lib/cyc/cyc-tx.py', 'lib/cyc/cyc-wallet.py',

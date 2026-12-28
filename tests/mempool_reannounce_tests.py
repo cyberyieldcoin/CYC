@@ -6,11 +6,13 @@ import copy, json, os, shutil, socket, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 import cycd
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_gpu; _fake_gpu.install(cycd)  # 1.0.29 GPU-only：测试假GPU出块
 fails=[]
 def check(name,cond,detail=''):
     print(('PASS ' if cond else 'FAIL ')+name+(' '+str(detail) if detail else ''))
     if not cond: fails.append(name)
-check('版本1.0.14', cycd.VERSION=='1.0.22')
+check('版本1.0.31', cycd.VERSION=='1.0.31')
 for d in ('/tmp/cyc-test-seed109','/tmp/cyc-test-miner109'):
     shutil.rmtree(d,ignore_errors=True)
 seed=cycd.Node('/tmp/cyc-test-seed109',rpcport=41332,p2pport=41333,seed_nodes=[],_test_pow_limit_target=1<<244)

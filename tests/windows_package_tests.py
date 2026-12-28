@@ -39,7 +39,7 @@ def main():
         'bin/cycd.bat', 'bin/cyc-cli.bat', 'bin/cyc-tx.bat',
         'bin/cyc-wallet.bat',
         'lib/cyc/cycd.py', 'lib/cyc/cyc_crypto.py', 'lib/cyc/ui.html',
-        'lib/cyc/cyc-miner-worker.py', 'lib/cyc/gpu_miner.py',
+        'lib/cyc/gpu_miner.py',
         'lib/cyc/metal-miner.swift', 'lib/cyc/cyc-cli.py',
         'lib/cyc/cyc-tx.py', 'lib/cyc/cyc-wallet.py',
         'lib/cyc/cyc-coin.png',

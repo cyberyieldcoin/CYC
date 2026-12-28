@@ -11,6 +11,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'src')
 sys.path.insert(0, SRC)
 import cycd
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_gpu; _fake_gpu.install(cycd)  # 1.0.29 GPU-only：测试假GPU出块
 # 审核 env 只在 moderation_tests 里显式注入，外部环境不许污染其余用例
 for _k in ('CYC_MODERATION', 'CYC_MODERATION_RELAY', 'CYC_OPENMODERATE_URL'):
     os.environ.pop(_k, None)
@@ -458,8 +460,8 @@ def op_return_tests(node, main_addr, recv):
 def moderation_tests():
     # ---------- 节点审核（mempool 策略非共识）+ 违规拉黑 ----------
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    check('版本1.0.27', '节点审核', cycd.VERSION == '1.0.27'
-          and cycd.USER_AGENT == '/CYC Core:1.0.27/')
+    check('版本1.0.31', '节点审核', cycd.VERSION == '1.0.31'
+          and cycd.USER_AGENT == '/CYC Core:1.0.31/')
 
     relay_state = {'calls': 0, 'last': None}
     om_state = {'calls': 0, 'fail': False}
@@ -1569,7 +1571,7 @@ def ui_rpc_tests():
     status, raw = http_json(40132, '/api/whoami',
                             headers={'X-CYC-Token': node.ui_token})
     check('whoami令牌验明版本', '网络安全',
-          status == 200 and b'1.0.22' in raw, f'status={status}')
+          status == 200 and b'1.0.31' in raw, f'status={status}')
     # LAN 模式私钥/备份拒绝
     lan_node, _ = make_node('lan', 40432, 40433)
     lan_node.lan = True

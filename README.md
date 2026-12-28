@@ -16,35 +16,43 @@ bar) titled `CYC Core - <wallet name>`. Closing the window stops the node.
 
 | Platform | Package | Size | SHA-256 |
 | --- | --- | --- | --- |
-| macOS (Apple Silicon) | `CYC-Core-1.0.27-arm64-apple-darwin.zip` | 828,217 bytes | `99a3d8df787ba1007897eb4de4efd199c393454bcffa745612b5aa3f07b3cca1` |
-| Windows (64-bit) | `CYC-Core-1.0.27-win64.zip` | 7,915,948 bytes | `a7f6c4eff030d413eea5227c0c447e80b744654df9da807129b05b845654c373` |
-| Linux (x86_64, .deb) | `cyc-core_1.0.27_amd64.deb` | 317,284 bytes | `c429ca36d8061c357e116175b337e53b5afb3386606bebd0de86721bb690e2dc` |
-| Linux (x86_64, tar.gz) | `CYC-Core-1.0.27-x86_64-linux-gnu.tar.gz` | 259,705 bytes | `6b0f0e20abdb31c1191ecba24aa96d13791c099b5862044af93205955748ed78` |
+| macOS (Apple Silicon) | `CYC-Core-1.0.31-arm64-apple-darwin.zip` | 826,784 bytes | `11e6e1f254723056a68d79a22a273e729f849e3c6fd867f0bc10f314f00e815e` |
+| Windows (64-bit) | `CYC-Core-1.0.31-win64.zip` | 7,915,256 bytes | `bc2638b2983e76b3ce5877f2d61aefcaa07c9629bb4c2a331b0cfa97896dbc2b` |
+| Linux (x86_64, .deb) | `cyc-core_1.0.31_amd64.deb` | 317,406 bytes | `8d2179cd53b802c30dd9bfa3abe5be340cd51e848d3b5406e45956b7d1072b28` |
+| Linux (x86_64, tar.gz) | `CYC-Core-1.0.31-x86_64-linux-gnu.tar.gz` | 259,740 bytes | `a5127444cf33154a60499a9d4ef092cb3cb3ad8a162041c6f2bec9245c293a2b` |
 
-All platforms are version 1.0.27. This release adds multi-GPU
-mining: on Windows/Linux every detected GPU can be checked to mine
-at the same time (all checked by default), each card runs its own
-worker over a separate nonce range, per-card and total hashrate are
-shown, and if one card fails the rest keep mining. Consensus is
-unchanged. Miners can also pack cyc-20 token transfer inscriptions
-with only the network fee (no 50 CYC inscription fee, same as swap
-flash-redeem); deploy and mint still pay the 50 CYC inscription fee
-to the swap pool address. All packages are stored in this repository
+All platforms are version 1.0.31. This release adds an XMW2 inscription
+moderation exemption: a text inscription whose first line is exactly
+`XMW2 i/58` (i = 1..58) and whose body is strict canonical base64 is
+exempt from content moderation (mempool policy, not consensus), so
+random base64 data chunks are not falsely rejected by profanity rules;
+anything that does not match that strict format is moderated as usual,
+and the inscription fee and blacklist still apply. Miners should
+upgrade to 1.0.31, otherwise older nodes skip packing XMW2 chunks and
+may locally ban their senders. Mining is GPU-only since 1.0.29, with
+multi-GPU mining from 1.0.27: on Windows/Linux every detected GPU can
+be checked to mine at the same time (all checked by default), each
+card runs its own worker over a separate nonce range, per-card and
+total hashrate are shown, and if one card fails the rest keep mining.
+Consensus is unchanged. Miners can also pack cyc-20 token transfer
+inscriptions with only the network fee (no 50 CYC inscription fee, same
+as swap flash-redeem); deploy and mint still pay the 50 CYC inscription
+fee to the swap pool address. All packages are stored in this repository
 base64-encoded under `releases/`. Decode and verify the SHA-256 above before use:
 
 ```sh
 # macOS (use base64 -D) / Linux (use base64 -d)
-base64 -D -i releases/CYC-Core-1.0.27-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.27-arm64-apple-darwin.zip
-base64 -d releases/cyc-core_1.0.27_amd64.deb.b64 > cyc-core_1.0.27_amd64.deb
-base64 -d releases/CYC-Core-1.0.27-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.27-x86_64-linux-gnu.tar.gz
+base64 -D -i releases/CYC-Core-1.0.31-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.31-arm64-apple-darwin.zip
+base64 -d releases/cyc-core_1.0.31_amd64.deb.b64 > cyc-core_1.0.31_amd64.deb
+base64 -d releases/CYC-Core-1.0.31-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.31-x86_64-linux-gnu.tar.gz
 ```
 
 The Windows package is split into parts; reassemble it in PowerShell:
 
 ```powershell
-$b64 = (Get-Content releases\CYC-Core-1.0.27-win64.zip.b64.part* -Raw) -replace '\s',''
-[IO.File]::WriteAllBytes('CYC-Core-1.0.27-win64.zip', [Convert]::FromBase64String($b64))
-Get-FileHash CYC-Core-1.0.27-win64.zip -Algorithm SHA256
+$b64 = (Get-Content releases\CYC-Core-1.0.31-win64.zip.b64.part* -Raw) -replace '\s',''
+[IO.File]::WriteAllBytes('CYC-Core-1.0.31-win64.zip', [Convert]::FromBase64String($b64))
+Get-FileHash CYC-Core-1.0.31-win64.zip -Algorithm SHA256
 ```
 
 ### macOS
@@ -65,10 +73,10 @@ Get-FileHash CYC-Core-1.0.27-win64.zip -Algorithm SHA256
    No Python installation is needed (a trimmed official python.org
    embeddable Python 3.13.17 is bundled).
 
-### Linux (1.0.27)
+### Linux (1.0.31)
 
 Recommended on Debian/Ubuntu: decode the `.deb` as above, then
-**double-click `cyc-core_1.0.27_amd64.deb`** and click Install. It
+**double-click `cyc-core_1.0.31_amd64.deb`** and click Install. It
 installs to `/opt/cyc-core`, adds a **CYC Core** desktop icon, and
 declares its dependencies (Python 3.10+, GTK/WebKitGTK, and the
 OpenCL runtime `ocl-icd-libopencl1` + `intel-opencl-icd` for Intel
@@ -87,7 +95,7 @@ sudo apt install ocl-icd-libopencl1 intel-opencl-icd
 then close and reopen the wallet; the GPU should become selectable.
 
 Tarball alternative (any distro): `tar xzf
-CYC-Core-1.0.27-x86_64-linux-gnu.tar.gz`, then run `bin/cyc-qt`.
+CYC-Core-1.0.31-x86_64-linux-gnu.tar.gz`, then run `bin/cyc-qt`.
 Needs Python 3.10+ and GTK/WebKitGTK:
 `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1`
 (Fedora: `python3-gobject gtk3 webkit2gtk4.1`;
@@ -117,12 +125,12 @@ wallet.
 
 ## Mine
 
-Open **Settings → Mining…**, choose the device (CPU, GPU, or CPU+GPU) and
-thread count, and start mining. Thread choices follow your logical CPU
-count. GPU mining uses Metal on macOS and OpenCL (your GPU vendor driver)
-on Windows/Linux; if no usable GPU is detected the dialog says why instead
-of pretending. **Generate** mines an exact number of blocks and stops;
-continuous mining and Generate are mutually exclusive.
+Open **Settings → Mining…** and start mining. Mining is GPU-only
+(CPU mining was removed in 1.0.29). GPU mining uses Metal on macOS and
+OpenCL (your GPU vendor driver) on Windows/Linux; if no usable GPU is
+detected the dialog says why instead of pretending. **Generate** mines
+an exact number of blocks and stops; continuous mining and Generate
+are mutually exclusive.
 
 Difficulty starts at 1, exactly as Bitcoin did at launch, and retargets
 every 2,016 blocks toward one block every 10 minutes. At difficulty 1 a

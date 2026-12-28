@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""CYC Core 1.0.27 本地节点（本地测试，无真实价值，不能公开售卖）。
+"""CYC Core 1.0.31 本地节点（本地测试，无真实价值，不能公开售卖）。
 
 严格比特币参数与模式：总量2100万、补贴50、21万块减半、双重SHA-256、
 初始难度1（nBits 0x1d00ffff）、600秒/块、2016块重定难度（钳制4倍）、
@@ -143,6 +143,30 @@ cookie 注入失败改可见告警。Linux 包对齐 1.0.18-1.0.21 同步/网络
 1.0.27 一机多卡同时挖（king 2026-12-28 定版）：勾选的每张显卡
 一个 worker 同时挖、nonce 区间切分不重叠，逐卡算力/失败如实
 上报，一卡失败其余继续；共识与区块格式不变，种子不用升级。
+1.0.28 隐私密文审核豁免（mempool 策略，非共识，king 2026-12-28
+解锁只改这一处）：格式严格合法的 CYCPRIV1 隐私 payload（字段
+白名单/规范 JSON/规范 base64/bundle 精确结构/value_balance 与
+op 金额一致，见 parse_privacy_payload）跳过内容审核——约 12KB
+密文当文字送审实测约 2% 本地规则误杀并拉黑输入地址；进出口
+黑名单照常查（accept 黑名单 + 索引器进出口）。以 CYCPRIV1 开头
+但格式不合法的一律最终拒绝不封禁（防塞违规内容绕审、也防损坏
+格式误封）；普通文字/图片铭文审核封缴不变。旧矿工不认豁免：
+不会打包隐私笔、还可能本地误封中继/发送地址，矿工须升 1.0.28；
+validate_block 不审核，旧节点接受含隐私笔的区块不分叉。
+1.0.29 只留 GPU 挖（king 2026-12-28 定版）：Device 取消 CPU 与
+CPU+GPU，只剩 GPU；持续挖矿/Generate/RPC generatetoaddress/
+startmining 全部只走 GPU，没检测到 GPU 明确报错、绝不回退 CPU。
+旧设置/旧调用传 cpu 或 cpu+gpu 自动按 GPU 处理（迁移不报错）；
+Threads 只影响 CPU 进程数，随之去掉。共识与区块格式不变。
+1.0.31 XMW2 格式铭文审核豁免（mempool 策略，非共识，king
+2026-12-28 解锁只改这一处）：首行严格 XMW2 i/58（i=1..58）
+且正文为规范 base64（字符集/长度/重编码一致，见 is_xmw2_text）
+的文字铭文跳过本地+远程内容审核——大 base64 数据块极易随机
+拼出脏话/链接子串被本地规则误杀（小魔王二号上链实锤）。
+不符合格式的照常审核；普通文字/图片铭文审核封缴不变，黑名单
+照常查。旧矿工不认豁免：不会打包含误杀子串的 XMW2 块、还
+可能本地误封发送地址，矿工须升 1.0.31；validate_block 不
+审核，旧节点接受含 XMW2 块的区块不分叉。
 纯 Python3 标准库。私钥只存本机 wallet.dat（权限600），绝不打印日志。
 """
 import argparse, base64, copy, gzip, hashlib, hmac, ipaddress, json, math, os, re, secrets, socket
@@ -158,11 +182,11 @@ from cyc_crypto import (double_sha256, generate_privkey, privkey_to_pubkey_bytes
 )
 try:
     import gpu_miner
-except Exception:  # 旧包缺 gpu_miner.py 时节点照常跑 CPU，GPU 明确报不可用
+except Exception:  # 缺 gpu_miner.py 时 GPU 明确报不可用，绝不回退 CPU 挖
     gpu_miner = None
 
-VERSION = '1.0.27'
-USER_AGENT = '/CYC Core:1.0.27/'
+VERSION = '1.0.31'
+USER_AGENT = '/CYC Core:1.0.31/'
 SAT = 100_000_000
 MAX_SUPPLY_SAT = 21_000_000 * SAT
 INITIAL_SUBSIDY_SAT = 50 * SAT
@@ -188,6 +212,15 @@ MAX_OP_RETURN_PAYLOAD = 65536
 MAX_INSCRIPTION_CONTENT = 60000
 INSCRIPTION_PREFIX = b'CYCINS1'
 INSCRIPTION_TYPES = {ord('T'): 'text', ord('J'): 'jpeg', ord('P'): 'png'}
+# ---- 隐私协议数据（1.0.28，mempool 策略非共识）----
+# payload = b'CYCPRIV1' + 规范紧凑 JSON（字段白名单见
+# parse_privacy_payload），b 为 Orchard bundle 线上字节的规范
+# base64。机器生成的二进制协议数据（零知识证明+密文）无自由
+# 文本字段：格式严格合法才跳过内容审核；以魔数开头但格式不
+# 合法一律最终拒绝不封禁，夹带自由文本的先走原审核路径。
+PRIVACY_PREFIX = b'CYCPRIV1'
+PRIVACY_ACTION_BYTES = 884        # cv/nf/rk/cmx/epk 各32+enc580+out80+sig64
+PRIVACY_MAX_AMOUNT = 10 ** 18     # 与 core/indexer 口径一致
 # ---- 铭文铸造费（1.0.3，mempool 策略非共识）----
 # 含铭文 OP_RETURN 的交易必须另有输出付到收费地址：文字(T) 50 CYC、
 # 图片(J/P) 80 CYC，可拆多个输出累计；回复也是文字铭文，同样付 50，
@@ -356,14 +389,14 @@ def parse_seed_list(text):
     return entries
 
 def cpu_count():
-    """本机逻辑核数（界面 Threads 选项 1..cpu_count 的依据），取不到兜底 1。"""
+    """本机逻辑核数（state 兼容字段；1.0.29 起 Threads 已去掉、不再影响挖矿）。"""
     try:
         return max(1, int(os.cpu_count() or 1))
     except Exception:
         return 1
 
 def clamp_mining_threads(threads):
-    """挖矿进程数钳制：下限 1，上限 max(64, cpu_count)。
+    """旧 threads 参数钳制（兼容保留；1.0.29 只留 GPU，threads 不再影响挖矿）。
 
     24 核机器可真选 24；超过 64 核的机器按核数放开；
     误填超大值（如 9999）最多到上限，不会真拉起上千进程。
@@ -375,16 +408,15 @@ def clamp_mining_threads(threads):
     return max(1, min(max(64, cpu_count()), value))
 
 def normalize_mining_device(device):
-    """挖矿设备归一化：cpu / gpu / cpu+gpu。非法值抛 ValueError，
-    调用方转成明确报错，绝不悄悄当 CPU 跑。"""
-    value = str(device or 'cpu').strip().lower().replace('_', '+') \
+    """挖矿设备归一化（1.0.29 只留 GPU）：gpu 返回 'gpu'；旧设置/
+    旧调用的 cpu / cpu+gpu / gpu+cpu / both / 空值自动迁移为 'gpu'
+    （不报错、也不再按 CPU 挖）；其余非法值抛 ValueError。"""
+    value = str(device or '').strip().lower().replace('_', '+') \
         .replace(' ', '')
-    if value in ('cpu', 'gpu'):
-        return value
-    if value in ('cpu+gpu', 'gpu+cpu', 'both'):
-        return 'cpu+gpu'
+    if value in ('', 'gpu', 'cpu', 'cpu+gpu', 'gpu+cpu', 'both'):
+        return 'gpu'
     raise ValueError(f'unknown mining device: {device!r} '
-                     f'(use cpu, gpu or cpu+gpu)')
+                     f'(GPU mining only; use gpu)')
 
 def normalize_gpu_indices(gpu_indices=None, gpu_index=0):
     """多卡下标归一化：gpu_indices 可为 list/tuple/逗号串（如 [0,2]
@@ -424,79 +456,6 @@ def partition_nonce_range(start, end, parts):
         ranges.append((cursor, cursor + size - 1))
         cursor += size
     return ranges
-
-# ---------- 挖矿内循环（只优化算力，不改任何共识规则） ----------
-# 区块头仍是 _block_hash 的 JSON 序列化，字段与顺序一字不改；
-# 只是预先拼好 nonce 前后的固定字节，每轮只拼 nonce 十进制串做双 SHA-256，
-# 目标比较用 32 字节大端直接比，不再每轮 json.dumps/hex/int 转换。
-# 多进程真并行（绕开 GIL），每进程独立 nonce 步长区间。
-# 多核挖矿用 subprocess.Popen 启动矿工子进程，
-# 不用 multiprocessing spawn：macOS .app 启动环境下 spawn 子进程
-# re-import __main__/unpickle 在真机上静默 exit 1（2026-12-24 实测）。
-# worker 代码内嵌在本文件，运行时写到数据目录再启动：
-# macOS App Translocation 隔离路径下 .app 内独立 worker 文件
-# 不可见（真机红字 script not found，2026-12-24 实测），
-# 不能依赖 .app/bin/lib 布局里的任何外部文件。
-# worker 只依赖标准库，sys.executable + 数据目录脚本路径启动，
-# cwd/sys.path 无关；子进程 stderr 全捕获，真实死因显示到界面红字。
-_MINER_WORKER_SRC = '''\
-import base64, hashlib, json, sys
-def main():
-    job = json.loads(sys.stdin.readline())
-    prefix = base64.b64decode(job["prefix"])
-    suffix = base64.b64decode(job["suffix"])
-    target = bytes.fromhex(job["target"])
-    nonce = int(job["start"]); step = int(job["step"])
-    batch = int(job.get("batch") or 50000)
-    nonce_max = int(job.get("nonce_max") or 0xFFFFFFFF)
-    sha256 = hashlib.sha256; out = sys.stdout; local = 0
-    while nonce <= nonce_max:
-        batch_end = nonce + step * batch
-        while nonce < batch_end and nonce <= nonce_max:
-            digest = sha256(sha256(prefix + str(nonce).encode() + suffix).digest()).digest()
-            local += 1
-            if digest <= target:
-                out.write("F %d %d\\n" % (nonce, local)); out.flush()
-                return 0
-            nonce += step
-        out.write("C %d\\n" % local); out.flush()
-    # nonce 分区扫完是正常耗尽（难度1平均43亿次≈整个2^32空间，
-    # 经常发生），发 D 让父进程换 extranonce 重启多核，别误判死亡。
-    out.write("D %d\\n" % local); out.flush()
-    return 0
-if __name__ == "__main__":
-    sys.exit(main())
-'''
-
-def _materialize_miner_worker(datadir):
-    """把内嵌 worker 写到数据目录（内容一致则不重写），返回脚本路径。
-    数据目录不可写时退到系统临时目录。"""
-    override = os.environ.get('CYC_MINER_WORKER')
-    if override:
-        return override
-    for base in (datadir, None):
-        try:
-            if base:
-                os.makedirs(base, exist_ok=True)
-                path = os.path.join(base, '.miner-worker.py')
-            else:
-                import tempfile
-                fd, path = tempfile.mkstemp(prefix='cyc-miner-', suffix='.py')
-                os.close(fd)
-            try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    if f.read() == _MINER_WORKER_SRC:
-                        return path
-            except OSError:
-                pass
-            tmp = path + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                f.write(_MINER_WORKER_SRC)
-            os.replace(tmp, path)
-            return path
-        except OSError:
-            continue
-    return None
 
 _MINE_BATCH = 50000
 
@@ -918,17 +877,54 @@ def cyc20_deploy_icon(text):
         ensure_ascii=False, separators=(',', ':'))
     return stripped, cyc20_icon_bytes(obj['icon'])
 
+_XMW2_RE = re.compile(
+    r'\AXMW2 ([1-9]|[1-5][0-9])/58\n([A-Za-z0-9+/]+={0,2})\Z')
+
+def is_xmw2_text(text):
+    """XMW2 数据块铭文严格校验（1.0.31 审核豁免口径）：首行
+    XMW2 i/58（i=1..58、无前导零），正文纯规范 base64（字符集
+    严格、长度 1024..59989 且为 4 的倍数、严格解码后重编码
+    逐字一致）。任一不符返回 False，调用方照常走内容审核，
+    防借格式藏自由违规文本。"""
+    if not isinstance(text, str):
+        return False
+    m = _XMW2_RE.match(text)
+    if not m or int(m.group(1)) > 58:
+        return False
+    body = m.group(2)
+    if not 1024 <= len(body) <= 59989 or len(body) % 4:
+        return False
+    try:
+        raw = base64.b64decode(body, validate=True)
+    except ValueError:
+        return False
+    return base64.b64encode(raw).decode('ascii') == body
+
 def _moderation_parts(payload):
     """moderation_content + icon 状态：返回
     (kind, text, image_bytes, mime, icon_state)。
     icon_state: None（无 icon）/ 'valid'（text 已剥离 icon、
     image_bytes 为图标 JPEG、mime=image/jpeg）/ 'invalid'
-    （deploy 带 icon 但格式不合格，text 已剥离、image 为 None）。"""
+    （deploy 带 icon 但格式不合格，text 已剥离、image 为 None）/
+    'valid_privacy'（CYCPRIV1 格式严格合法，kind='privacy'、
+    text=None，跳过内容审核）/ 'valid_xmw2'（XMW2 i/58+规范
+    base64 文字铭文，跳过内容审核）/ 'invalid_privacy'（魔数开头
+    格式损坏，最终拒绝不封禁）/ 'smuggled_privacy'（夹带自由
+    文本，kind='message'、text 为夹带文本，走原审核路径）。"""
+    state, _obj, smuggled = _privacy_payload_state(payload)
+    if state == 'valid':
+        return 'privacy', None, None, None, 'valid_privacy'
+    if state == 'invalid':
+        return 'privacy', None, None, None, 'invalid_privacy'
+    if state == 'smuggled':
+        return 'message', smuggled, None, None, 'smuggled_privacy'
     if payload.startswith(INSCRIPTION_PREFIX) and len(payload) > len(INSCRIPTION_PREFIX):
         typ = INSCRIPTION_TYPES.get(payload[len(INSCRIPTION_PREFIX)])
         content, _ref = split_reply_ref(payload[len(INSCRIPTION_PREFIX)+1:])
         if typ == 'text':
             text = content.decode('utf-8', 'ignore')
+            if _ref is None and is_xmw2_text(text):
+                return 'text', text, None, None, 'valid_xmw2'
             icon = cyc20_deploy_icon(text)
             if icon is not None:
                 stripped, image = icon
@@ -1131,6 +1127,189 @@ def is_cyc20_transfer_text(text):
         return False
     return isinstance(obj, dict) and obj.get('op') == 'transfer' \
         and is_cyc20_fee_exempt_text(text)
+
+def _privacy_amount(value, allow_zero=False, maximum=PRIVACY_MAX_AMOUNT):
+    """隐私 op 金额/fee/exp 字符串 -> int；格式错返回 None。
+    十进制整数、无前导零（"0" 仅 allow_zero）、不超上限。"""
+    if not isinstance(value, str) or not value.isascii() \
+            or not value.isdigit() or len(value) > 20 \
+            or (len(value) > 1 and value[0] == '0'):
+        return None
+    n = int(value)
+    if n > maximum or (n == 0 and not allow_zero):
+        return None
+    return n
+
+def _privacy_bundle_ok(raw, op, expected_vb):
+    """bundle 线上字节结构校验（长度/布局/flags/vb 精确对齐
+    core wire 口径；点编码/证明/签名归索引器 sidecar 验）。
+    flags：shield 只开输出（0b10），ptransfer/unshield 花费+
+    输出全开（0b11），保留位非零即不合格。proof 规范长度
+    2720+2272*n_actions（Orchard Proof::expected_proof_size）。"""
+    head = 1 + 8 + 32 + 1
+    if len(raw) < head + 2 * PRIVACY_ACTION_BYTES + 4 + 64:
+        return False
+    if raw[0] != (0b10 if op == 'shield' else 0b11):
+        return False
+    if int.from_bytes(raw[1:9], 'little', signed=True) != expected_vb:
+        return False
+    n = raw[41]
+    if not 2 <= n <= 8:
+        return False
+    proof_len = 2720 + 2272 * n
+    if len(raw) != head + n * PRIVACY_ACTION_BYTES + 4 + proof_len + 64:
+        return False
+    proof_len_off = head + n * PRIVACY_ACTION_BYTES
+    if int.from_bytes(raw[proof_len_off:proof_len_off + 4],
+                      'little') != proof_len:
+        return False
+    nullifiers = [raw[head + i * PRIVACY_ACTION_BYTES + 32:
+                      head + i * PRIVACY_ACTION_BYTES + 64]
+                  for i in range(n)]
+    return len(set(nullifiers)) == n
+
+def parse_privacy_payload(payload):
+    """CYCPRIV1 payload 严格格式校验 -> 规范化 dict；不合协议
+    返回 None（非魔数开头也返回 None，调用方先判魔数区分）。
+    字段集合严格：shield {p,op,tick,amt,exp,b}、ptransfer
+    {p,op,tick,fee,exp,b}、unshield {p,op,tick,amt,to,fee,exp,b}；
+    JSON 须规范紧凑（重编码与原文逐字节一致，防空格/转义/
+    重复键夹带）；tick 非保留字；amt/fee/exp 口径同 core；
+    b 规范 base64 且 bundle 结构/flags/value_balance 与 op
+    金额精确一致。只判格式：证明/签名/余额/黑名单不在节点判。"""
+    if not isinstance(payload, (bytes, bytearray)) \
+            or len(payload) > MAX_OP_RETURN_PAYLOAD \
+            or not payload.startswith(PRIVACY_PREFIX):
+        return None
+    body = bytes(payload[len(PRIVACY_PREFIX):])
+    try:
+        text = body.decode('utf-8')
+        obj = json.loads(text)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    if not isinstance(obj, dict) \
+            or json.dumps(obj, separators=(',', ':'),
+                          ensure_ascii=False).encode('utf-8') != body:
+        return None
+    if obj.get('p') != 'cyc-20':
+        return None
+    op = obj.get('op')
+    if op not in ('shield', 'ptransfer', 'unshield'):
+        return None
+    tick = obj.get('tick')
+    if not isinstance(tick, str) or not _CYC20_TICK_RE.fullmatch(tick) \
+            or tick.upper() in _CYC20_RESERVED_TICKS:
+        return None
+    exp = _privacy_amount(obj.get('exp'), allow_zero=True,
+                          maximum=2 ** 64 - 1)
+    if exp is None:
+        return None
+    amt = fee = to = None
+    if op == 'shield':
+        if set(obj) != {'p', 'op', 'tick', 'amt', 'exp', 'b'}:
+            return None
+        amt, fee = _privacy_amount(obj.get('amt')), 0
+        if amt is None:
+            return None
+        expected_vb = -amt
+    elif op == 'ptransfer':
+        if set(obj) != {'p', 'op', 'tick', 'fee', 'exp', 'b'}:
+            return None
+        fee = _privacy_amount(obj.get('fee'), allow_zero=True)
+        if fee is None:
+            return None
+        expected_vb = fee
+    else:
+        if set(obj) != {'p', 'op', 'tick', 'amt', 'to', 'fee', 'exp', 'b'}:
+            return None
+        amt = _privacy_amount(obj.get('amt'))
+        fee = _privacy_amount(obj.get('fee'), allow_zero=True)
+        to = obj.get('to')
+        if amt is None or fee is None \
+                or amt + fee > PRIVACY_MAX_AMOUNT \
+                or not validate_address(to):
+            return None
+        expected_vb = amt + fee
+    encoded = obj.get('b')
+    if not isinstance(encoded, str) or not encoded \
+            or len(encoded) % 4:
+        return None
+    try:
+        bundle = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return None
+    if base64.b64encode(bundle).decode('ascii') != encoded:
+        return None
+    if not _privacy_bundle_ok(bundle, op, expected_vb):
+        return None
+    return {'op': op, 'tick': tick.upper(), 'amt': amt, 'fee': fee,
+            'exp': exp, 'to': to}
+
+def _privacy_smuggled_text(payload):
+    """以 CYCPRIV1 开头但格式不合法时，提取夹带的自由文本
+    （额外字段值/非协议字符串/JSON 外尾随文字）；纯结构损坏
+    （截断、base64 损坏、长度对不上）返回 None，不误封。
+    提取到的文本走原审核路径，违规照常拒绝+拉黑。"""
+    body = bytes(payload[len(PRIVACY_PREFIX):])
+    try:
+        obj = json.loads(body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        obj = None
+    if isinstance(obj, dict):
+        allowed = {'p', 'op', 'tick', 'amt', 'to', 'fee', 'exp', 'b'}
+        texts = []
+        def collect(value):
+            if isinstance(value, str):
+                texts.append(value)
+            elif isinstance(value, dict):
+                for v in value.values():
+                    collect(v)
+            elif isinstance(value, list):
+                for v in value:
+                    collect(v)
+        for key, value in obj.items():
+            if key not in allowed:
+                collect(value)
+            elif key == 'b' and isinstance(value, str) \
+                    and re.search(r'[^A-Za-z0-9+/=]', value):
+                texts.append(value)  # b 里塞的不是 base64，是文字
+            elif key in ('tick', 'to') and isinstance(value, str) \
+                    and re.search(r'[\s\u4e00-\u9fff]', value):
+                texts.append(value)
+        return '\n'.join(texts) or None
+    # JSON 整体解析不了：剥掉长 base64 串与 JSON 结构字符后，
+    # 还剩可读文字（空格/CJK/成词字母）才算夹带；截断的合法
+    # payload 剥完只剩键名碎片，不送审不误封。
+    text = body.decode('utf-8', 'ignore')
+    stripped = re.sub(r'[A-Za-z0-9+/=]{100,}', ' ', text)
+    stripped = re.sub(r'[{}\[\]",:0-9\-]', ' ', stripped)
+    words = [w for w in re.split(r'\s+', stripped) if w]
+    readable = [w for w in words
+                if re.search(r'[\u4e00-\u9fff]', w) or len(w) >= 4]
+    # 键名/枚举碎片（p/op/tick/amt/fee/exp/b/shield 等）不算夹带
+    fragments = {'cyc-20', 'shield', 'ptransfer', 'unshield',
+                 'tick', 'amt', 'fee', 'exp'}
+    readable = [w for w in readable if w.lower() not in fragments
+                and not (w.isascii() and w.isalnum() and w.isupper()
+                         and len(w) <= 8)]  # tick 碎片
+    if not readable:
+        return None
+    return text
+
+def _privacy_payload_state(payload):
+    """CYCPRIV1 payload 状态：('valid', obj, None) 格式严格合法；
+    ('smuggled', None, text) 夹带自由文本须走原审核；
+    ('invalid', None, None) 纯格式损坏最终拒绝不封禁。
+    非魔数开头返回 (None, None, None)。"""
+    if not payload or not payload.startswith(PRIVACY_PREFIX):
+        return None, None, None
+    obj = parse_privacy_payload(payload)
+    if obj is not None:
+        return 'valid', obj, None
+    smuggled = _privacy_smuggled_text(payload)
+    if smuggled:
+        return 'smuggled', None, smuggled
+    return 'invalid', None, None
 
 def inscription_mint_fee_sat(payload):
     """铭文 payload 应付铸造费 sat；非铭文（普通留言）返回 None。
@@ -1434,7 +1613,7 @@ class Node:
         self._mine_stopping = False
         self.mining_threads = 1
         self.mining_miner = None
-        self.mining_device = 'cpu'
+        self.mining_device = 'gpu'
         self.mining_gpu_index = 0
         self.mining_gpu_indices = []
         self.mining_gpu_name = ''
@@ -1442,7 +1621,7 @@ class Node:
         self.mine_stop = threading.Event()
         self.mine_stats = {'attempts': 0, 'started_at': None, 'last_block_seconds': None,
                            'last_hashrate': 0, 'blocks_mined_session': 0, 'last_attempts': 0,
-                           'error': '', 'device': 'cpu', 'gpu_name': '',
+                           'error': '', 'device': 'gpu', 'gpu_name': '',
                            'gpu_attempts': 0, 'cpu_attempts': 0,
                            'gpu_indices': [], 'gpu_names': [],
                            'gpus': [], 'gpu_errors': {},
@@ -2461,8 +2640,9 @@ class Node:
         if self.moderation_off:
             return False
         kind, text, _img, _mime, icon_state = _moderation_parts(payload)
-        if icon_state == 'invalid':
-            return False  # 格式最终拒绝，不欠远程审（挖矿直接踢出）
+        if icon_state in ('invalid', 'valid_privacy', 'invalid_privacy',
+                          'valid_xmw2'):
+            return False  # 格式最终拒绝/合法隐私数据，不欠远程审
         if text is not None and moderation_local_check(text):
             return False  # 本地明确违规，不欠远程审（挖矿直接跳过+拉黑）
         has_icon = icon_state == 'valid'
@@ -2500,9 +2680,38 @@ class Node:
         顺序：icon 格式 → 本地规则 → 缓存 → openmoderate（图片/
         图标，若配）→ DeepSeek（若配；带 icon 时文字审剥离后文本、
         图标另走视觉审），任一拒即拒；远程故障 fail-closed 不缓存。"""
+        kind, text, image, mime, icon_state = _moderation_parts(payload)
+        if icon_state == 'valid_privacy':
+            # 格式严格合法的二进制协议数据：无自由文本可审，
+            # 跳过本地+远程内容审核（黑名单在 accept 层照常查，
+            # 证明/签名/进出口黑名单由索引器验）。
+            return {'allow': True, 'category': 'privacy',
+                    'source': 'protocol'}
+        if icon_state == 'valid_xmw2':
+            # XMW2 i/58+规范 base64 数据块：无自由文本，跳过
+            # 本地+远程内容审核防随机子串误杀（黑名单在 accept
+            # 层照常查，铸造费照常收）。
+            return {'allow': True, 'category': 'xmw2',
+                    'source': 'protocol'}
+        if icon_state in ('invalid_privacy', 'smuggled_privacy'):
+            if icon_state == 'smuggled_privacy' \
+                    and not self.moderation_off:
+                # 夹带自由文本：先走原审核路径（本地+远程），
+                # 违规照常 violation 拒绝+拉黑；审过也仍因
+                # 协议格式不合法最终拒绝，不封禁。
+                smuggled = text or ''
+                if smuggled.startswith(('CYCPRIV1', 'CYCINS1',
+                                        'CYCSEIZE1')):
+                    smuggled = ' ' + smuggled
+                self._moderate_payload(smuggled.encode('utf-8'), txid)
+            self.log(f'审核拒绝 txid={str(txid)[:16]} '
+                     f'category=invalid_privacy')
+            raise ModerationReject(
+                'OP_RETURN 内容审核拒绝（invalid_privacy）：'
+                '隐私协议数据格式不合法',
+                category='invalid_privacy', violation=False)
         if self.moderation_off:
             return {'allow': True, 'category': 'off', 'source': 'off'}
-        kind, text, image, mime, icon_state = _moderation_parts(payload)
         has_icon = icon_state == 'valid'
         payload_hash = hashlib.sha256(payload).hexdigest()
         if icon_state == 'invalid':
@@ -3842,10 +4051,16 @@ class Node:
                     if payload is not None:
                         kind, text, _img, _mime, icon_state = \
                             _moderation_parts(payload)
-                        if icon_state == 'invalid':
-                            # 图标格式不合格：踢出不打包、不封禁
+                        if icon_state in ('valid_privacy',
+                                          'valid_xmw2'):
+                            kept.append(tx)  # 合法协议数据照常打包
+                            continue
+                        if icon_state in ('invalid', 'invalid_privacy'):
+                            # 图标/隐私格式不合格：踢出不打包、不封禁
                             evicted.append(
-                                (tx, 'invalid_icon', False, False))
+                                (tx, 'invalid_icon'
+                                 if icon_state == 'invalid'
+                                 else 'invalid_privacy', False, False))
                             continue
                         local = moderation_local_check(text) \
                             if text is not None else None
@@ -3885,15 +4100,17 @@ class Node:
                                     args=(addrs, category, tx['txid']),
                                     daemon=True).start()
                         elif category:
-                            # 最终拒绝不违规（invalid_icon）：记拒绝
-                            # 状态供 App 释放，不拉黑不收缴
-                            self.log(f'挖矿跳过并踢出图标格式不合格交易 '
-                                     f'txid={tx["txid"][:16]}')
+                            # 最终拒绝不违规（invalid_icon/
+                            # invalid_privacy）：记拒绝状态供 App
+                            # 释放，不拉黑不收缴
+                            self.log(f'挖矿跳过并踢出格式不合格交易 '
+                                     f'txid={tx["txid"][:16]} '
+                                     f'category={category}')
                             self._record_reject(self._tx_reject_info(
                                 ModerationReject(
-                                    'OP_RETURN 内容审核拒绝'
-                                    '（invalid_icon）：代币图标格式不合格',
-                                    category='invalid_icon',
+                                    f'OP_RETURN 内容审核拒绝'
+                                    f'（{category}）：格式不合格',
+                                    category=category,
                                     violation=False), tx['txid']))
                         else:
                             self.log(f'挖矿跳过并踢出黑名单交易 '
@@ -4239,153 +4456,6 @@ class Node:
         return [dict(t) for t in tips]
 
     # ---------- 挖矿 ----------
-    def _mine_inline(self, prefix, suffix, target_bytes, stop_event,
-                     base_height, base_version, counts):
-        """本进程内联挖矿（threads=1 或多进程失败时降级），返回 (found_nonce, attempts)。"""
-        sha256 = hashlib.sha256
-        nonce, local = 0, 0
-        nonce_max = self._mine_nonce_max
-        while nonce <= nonce_max and not stop_event.is_set():
-            batch_end = min(nonce + _MINE_BATCH, nonce_max + 1)
-            while nonce < batch_end:
-                digest = sha256(sha256(prefix + str(nonce).encode() + suffix).digest()).digest()
-                local += 1
-                if digest <= target_bytes:
-                    counts[0] = local
-                    return nonce, local
-                nonce += 1
-            counts[0] = local
-            # 内联挖矿在节点进程里跑，每 batch 让出 GIL，
-            # 保证 HTTP 界面刷新不被饿死、hashes 实时涨。
-            time.sleep(0)
-            if self.height >= base_height or self.template_version != base_version:
-                break
-        return None, local
-
-    def _mine_subprocess(self, prefix, suffix, target_bytes, nproc, counts,
-                         stop_event, base_height, base_version):
-        """subprocess.Popen 多矿工并行。返回 (found_nonce, error_detail, exhausted)；
-        exhausted=True 表示全部 worker 正常扫完 nonce 分区（exit 0 + D 行），
-        调用方换 extranonce 重启多核，不是故障、不报错。
-        error_detail 非空表示 worker 异常退出/启动失败/无进度（带真实死因），
-        调用方先自动重启多核，多次失败才降级单进程。
-        正常停止/换模板时 error_detail='' 且 exhausted=False。"""
-        worker = _materialize_miner_worker(self.datadir)
-        if not worker or not os.path.exists(worker):
-            return None, f'miner worker script not found: {worker}', False
-        env = {k: os.environ[k] for k in
-               ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot',
-                'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'windir')
-               if k in os.environ}
-        env['PYTHONDONTWRITEBYTECODE'] = '1'
-        procs, readers = [], []
-        stderr_lines = [[] for _ in range(nproc)]
-        done = [False] * nproc  # worker 发了 D：分区正常扫完
-        found = {}
-        found_lock = threading.Lock()
-        def read_stdout(i, proc):
-            try:
-                for line in proc.stdout:
-                    parts = line.split()
-                    if len(parts) == 2 and parts[0] in ('C', 'D'):
-                        counts[i] = int(parts[1])
-                        if parts[0] == 'D':
-                            done[i] = True
-                    elif len(parts) == 3 and parts[0] == 'F':
-                        counts[i] = int(parts[2])
-                        with found_lock:
-                            found.setdefault('nonce', int(parts[1]))
-            except (ValueError, OSError):
-                pass
-        def read_stderr(i, proc):
-            try:
-                for line in proc.stderr:
-                    if len(stderr_lines[i]) < 50:
-                        stderr_lines[i].append(line.rstrip())
-            except OSError:
-                pass
-        try:
-            for i in range(nproc):
-                popen_kw = {}
-                if sys.platform == 'win32':
-                    # 矿工子进程不要弹黑色控制台窗口
-                    popen_kw['creationflags'] = \
-                        getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
-                proc = subprocess.Popen(
-                    [sys.executable, worker],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, text=True, bufsize=1,
-                    cwd=os.path.dirname(worker), env=env, **popen_kw)
-                job = json.dumps({
-                    'prefix': base64.b64encode(prefix).decode(),
-                    'suffix': base64.b64encode(suffix).decode(),
-                    'target': target_bytes.hex(),
-                    'start': i, 'step': nproc, 'batch': _MINE_BATCH,
-                    'nonce_max': self._mine_nonce_max})
-                proc.stdin.write(job + '\n')
-                proc.stdin.close()
-                procs.append(proc)
-                for fn in (read_stdout, read_stderr):
-                    t = threading.Thread(target=fn, args=(i, proc), daemon=True)
-                    t.start()
-                    readers.append(t)
-        except Exception:
-            detail = traceback.format_exc().strip().splitlines()[-1]
-            self._stop_workers(procs, readers)
-            return None, f'failed to start miner workers: {detail}', False
-        last_progress = time.time()
-        last_total = 0
-        abnormal = False
-        no_progress = False
-        stall = 20
-        dead_since = [None] * nproc
-        while True:
-            if 'nonce' in found or stop_event.is_set():
-                break
-            if self.height >= base_height or self.template_version != base_version:
-                break
-            total = sum(counts)
-            if total != last_total:
-                last_total = total
-                last_progress = time.time()
-            now = time.time()
-            # 任一 worker 异常退出（没发 D、没找到）就立刻整组重启，
-            # 不等其余 worker 把分区扫完才发现。给 reader 0.5s
-            # 解析最后一行 F/D，避免竞态误判。
-            for i, proc in enumerate(procs):
-                if proc.poll() is not None and not done[i] and 'nonce' not in found:
-                    if dead_since[i] is None:
-                        dead_since[i] = now
-                    elif now - dead_since[i] > 0.5:
-                        abnormal = True
-            if abnormal:
-                break
-            if not any(p.poll() is None for p in procs):
-                break
-            stall = 20 if total == 0 else 60
-            if now - last_progress > stall:
-                abnormal = True
-                no_progress = True
-                break
-            time.sleep(0.05)
-        self._stop_workers(procs, readers)
-        if 'nonce' in found:
-            return found['nonce'], '', False
-        if stop_event.is_set() or self.height >= base_height \
-                or self.template_version != base_version:
-            return None, '', False
-        if all(done) and all(p.returncode == 0 for p in procs):
-            return None, '', True
-        err = [ln for lines in stderr_lines for ln in lines if ln.strip()]
-        if err:
-            detail = err[-1][:300]
-        elif no_progress:
-            detail = f'no progress from mining workers for {stall}s'
-        else:
-            detail = (f'worker exit codes {[p.returncode for p in procs]} '
-                      f'exhausted {done}')
-        return None, detail, False
-
     @staticmethod
     def _stop_workers(procs, readers):
         for p in procs:
@@ -4566,25 +4636,20 @@ class Node:
     def _mine_combined(self, prefix, suffix, target_bytes, cpu_workers,
                        gpu_indices, gpu_names, counts, stop_event,
                        base_height, base_version, gpu_slots=None):
-        """GPU 多卡（+可选 CPU）并行挖矿：每张勾选显卡一个 worker
-        子进程同时跑，CPU worker 同协议。nonce 不重叠——CPU 占低区
-        [0, split)，GPU 区 [split, nonce_max] 再按卡数切成互不重叠
-        子区间逐卡分配（GPU-only 时 split=0）；extranonce 滚动换
-        模板时重新切分，区间仍不重叠。counts 布局：CPU 各槽在前，
-        其后逐卡一槽（与 gpu_indices 对齐）。
+        """GPU 多卡并行挖矿（1.0.29 只留 GPU，cpu_workers 参数仅为
+        旧调用兼容、恒按 0 处理，绝不拉起 CPU worker）：每张勾选
+        显卡一个 worker 子进程同时跑，nonce 全区间按卡数切成互不
+        重叠子区间逐卡分配；extranonce 滚动换模板时重新切分，
+        区间仍不重叠。counts 逐卡一槽（与 gpu_indices 对齐）。
         一张卡报错/掉线/无进度：只停那张、记入 _mine_gpu_errors
-        如实上报，其余卡（和 CPU）继续挖；全部 GPU 都失败才以
-        error_detail 返回由调用方重试/停挖，绝不偷偷只跑 CPU 或
-        只跑一张冒充多卡。任一卡找到块/新块到达/用户停止：
-        全部 worker 立刻停、无孤儿。
-        返回 (found_nonce, found_kind, error_detail, exhausted,
-        failed_gpu_indices)。"""
+        如实上报，其余卡继续挖；全部 GPU 都失败才以 error_detail
+        返回由调用方重试/停挖，绝不回退 CPU 或只跑一张冒充多卡。
+        任一卡找到块/新块到达/用户停止：全部 worker 立刻停、
+        无孤儿。返回 (found_nonce, found_kind, error_detail,
+        exhausted, failed_gpu_indices)。"""
         nonce_max = self._mine_nonce_max
-        if cpu_workers > 0:
-            split = (1 << 28) if nonce_max >= (1 << 29) \
-                else (nonce_max + 1) // 2
-        else:
-            split = 0
+        cpu_workers = 0
+        split = 0
         env = {k: os.environ[k] for k in
                ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot',
                 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'windir')
@@ -4685,22 +4750,6 @@ class Node:
         base_job = {'prefix': base64.b64encode(prefix).decode(),
                     'suffix': base64.b64encode(suffix).decode(),
                     'target': target_bytes.hex()}
-        # CPU 启动失败维持旧行为：整组报错由调用方重试/降级。
-        if cpu_workers > 0:
-            worker = _materialize_miner_worker(self.datadir)
-            if not worker or not os.path.exists(worker):
-                return None, '', \
-                    f'miner worker script not found: {worker}', False, []
-            try:
-                for i in range(cpu_workers):
-                    launch('cpu', i, [sys.executable, worker],
-                           {**base_job, 'start': i, 'step': cpu_workers,
-                            'batch': _MINE_BATCH, 'nonce_max': split - 1})
-            except Exception:
-                detail = traceback.format_exc().strip().splitlines()[-1]
-                self._stop_workers([en['proc'] for en in entries], readers)
-                return None, '', \
-                    f'failed to start mining workers: {detail}', False, []
         # GPU 逐卡启动：一张拉不起来只记那张失败，其余照常开挖。
         ranges = partition_nonce_range(split, nonce_max,
                                        len(gpu_indices))
@@ -4716,7 +4765,7 @@ class Node:
                 gpu_argv_error = str(e)
         for pos, index in enumerate(gpu_indices):
             name = gpu_names[pos] if pos < len(gpu_names) else 'GPU'
-            slot = gpu_slots[pos] if gpu_slots else cpu_workers + pos
+            slot = gpu_slots[pos] if gpu_slots else pos
             start, end = ranges[pos]
             entry = {'kind': 'gpu', 'idx': slot, 'gpu_index': index,
                      'name': name, 'proc': None, 'done': False,
@@ -4843,12 +4892,11 @@ class Node:
                 or self.template_version != base_version:
             return None, '', '', False, failed_gpus
         gpu_entries = [en for en in entries if en['kind'] == 'gpu']
-        cpu_entries = [en for en in entries if en['kind'] == 'cpu']
         all_gpu_failed = bool(gpu_entries) and \
             all(en.get('failed') for en in gpu_entries)
         if all_gpu_failed:
-            # 全部勾选显卡都挂了：明确报错（CPU+GPU 也不偷偷只跑
-            # CPU 冒充），调用方重试 3 次后停挖并显示原因。
+            # 全部勾选显卡都挂了：明确报错，绝不回退 CPU 挖，
+            # 调用方重试 3 次后停挖并显示原因。
             detail = '; '.join(
                 self._mine_gpu_errors.get(en['gpu_index'], '')
                 for en in gpu_entries)
@@ -4871,41 +4919,34 @@ class Node:
             f"exhausted {[en['done'] for en in entries]}")
         return None, '', detail, False, failed_gpus
 
-    def mine_one_block(self, miner_address, threads=1, stop_event=None, coinbase_style='p2pkh', device='cpu', gpu_index=0, gpu_indices=None):
-        # threads 即 CPU 进程数（界面 Threads 1..cpu_count）：>1 时多进程
-        # 真并行，=1 时本进程内联跑同一优化内循环，免进程启动开销。
-        # device: cpu / gpu / cpu+gpu。选 GPU 先过 _require_gpu 硬门，
-        # 不可用明确抛错，绝不偷偷只跑 CPU 冒充 GPU；GPU 找到的 nonce
-        # 一律用现有 _block_hash 在 CPU 复验（hash <= target）才出块，
-        # 共识/区块格式一字不变。GPU worker 中途死亡重试 3 次后停挖
-        # 报错，不降级成 CPU-only 继续冒充。
-        # nonce 空间耗尽（worker 正常 exit 0）：换 extranonce 重启，不报错。
-        # CPU worker 异常退出/无进度：自动重启多核，连续 3 次仍失败才
-        # 降级本进程挖矿并报错，绝不静默停摆。
+    def mine_one_block(self, miner_address, threads=1, stop_event=None, coinbase_style='p2pkh', device='gpu', gpu_index=0, gpu_indices=None):
+        # 1.0.29 只留 GPU 挖：device 旧值 cpu/cpu+gpu 由
+        # normalize_mining_device 自动迁移为 gpu；threads 仅为旧
+        # 调用兼容保留、忽略（Threads 只影响 CPU 进程数，已去掉）。
+        # 先过 _require_gpus 硬门：没检测到 GPU/空选/下标越界明确
+        # 抛错，绝不回退 CPU 挖。GPU 找到的 nonce 一律用现有
+        # _block_hash 在 CPU 复验（hash <= target）才出块，共识/
+        # 区块格式一字不变。GPU worker 中途死亡重试 3 次后停挖
+        # 报错；nonce 空间耗尽换 extranonce 重启，不报错。
         try:
             device = normalize_mining_device(device)
         except ValueError as e:
             raise CycError(str(e))
-        gpu_name = ''
-        gpu_names = []
-        if device == 'cpu':
-            gpu_indices = []
-        if device != 'cpu':
-            try:
-                gpu_indices = normalize_gpu_indices(gpu_indices, gpu_index)
-            except ValueError as e:
-                raise CycError(str(e))
-            gpu_names = self._require_gpus(gpu_indices)
-            gpu_name = ', '.join(gpu_names)
-            self.mining_gpu_index = gpu_indices[0]
-            self.mining_gpu_indices = list(gpu_indices)
-            self.mining_gpu_name = gpu_name
-            self.mining_gpu_names = list(gpu_names)
-            self.mine_stats['gpu_name'] = gpu_name
-            self.mine_stats['gpu_indices'] = list(gpu_indices)
-            self.mine_stats['gpu_names'] = list(gpu_names)
-            self._mine_gpu_errors = {}
-            self.mine_stats['gpu_errors'] = {}
+        try:
+            gpu_indices = normalize_gpu_indices(gpu_indices, gpu_index)
+        except ValueError as e:
+            raise CycError(str(e))
+        gpu_names = self._require_gpus(gpu_indices)
+        gpu_name = ', '.join(gpu_names)
+        self.mining_gpu_index = gpu_indices[0]
+        self.mining_gpu_indices = list(gpu_indices)
+        self.mining_gpu_name = gpu_name
+        self.mining_gpu_names = list(gpu_names)
+        self.mine_stats['gpu_name'] = gpu_name
+        self.mine_stats['gpu_indices'] = list(gpu_indices)
+        self.mine_stats['gpu_names'] = list(gpu_names)
+        self._mine_gpu_errors = {}
+        self.mine_stats['gpu_errors'] = {}
         self.mine_stats['device'] = device
         stop_event = stop_event or threading.Event()
         started = time.time()
@@ -4914,9 +4955,7 @@ class Node:
         self._mine_gpu_card_base = {i: 0 for i in gpu_indices}
         failed_gpu_set = set()
         extranonce = 0
-        nproc = clamp_mining_threads(threads)
-        mp_failed = False
-        mp_failures = 0  # 连续异常次数；耗尽/成功清零，>3 才降级/停挖
+        mp_failures = 0  # 连续异常次数；耗尽/成功清零，>3 停挖
         invalid_found = 0  # worker 报的 nonce 过不了 CPU 复验的次数
         while not stop_event.is_set():
             template = self.build_block_template(miner_address, extranonce=extranonce, coinbase_style=coinbase_style)
@@ -4929,105 +4968,57 @@ class Node:
             self._mine_started = started
             self._mine_base_attempts = total_attempts
             self._mine_gpu_base_attempts = gpu_attempts
-            found_nonce = None
-            if device != 'cpu':
-                cpu_workers = nproc if device == 'cpu+gpu' else 0
-                active_indices = [i for i in gpu_indices
-                                  if i not in failed_gpu_set]
-                active_names = [gpu_names[gpu_indices.index(i)]
-                                for i in active_indices]
-                counts = [0] * (cpu_workers + len(gpu_indices))
-                self._mine_counts = counts
-                self._mine_gpu_counts_folded = False
-                self._mine_gpu_slots = [cpu_workers + pos
-                                        for pos in range(len(gpu_indices))]
-                self._mine_gpu_slot = cpu_workers
-                found_nonce, found_kind, worker_detail, exhausted, \
-                    newly_failed = self._mine_combined(
-                        prefix, suffix, target_bytes, cpu_workers,
-                        active_indices, active_names, counts,
-                        stop_event, base_height, base_version,
-                        gpu_slots=[cpu_workers + gpu_indices.index(i)
-                                   for i in active_indices])
-                for index in active_indices:
-                    self._mine_gpu_card_base[index] = \
-                        self._mine_gpu_card_base.get(index, 0) + \
-                        counts[cpu_workers + gpu_indices.index(index)]
-                self._mine_gpu_counts_folded = True
-                failed_gpu_set.update(newly_failed)
-                total_attempts += sum(counts)
-                gpu_attempts += sum(counts[cpu_workers:])
-                if exhausted and found_nonce is None and not stop_event.is_set():
-                    mp_failures = 0
-                    self.mine_stats['error'] = ''
-                    self.log(f'nonce 空间耗尽（累计 {total_attempts} 次），'
-                             f'extranonce={extranonce + 1} 重启{device}挖矿')
+            active_indices = [i for i in gpu_indices
+                              if i not in failed_gpu_set]
+            active_names = [gpu_names[gpu_indices.index(i)]
+                            for i in active_indices]
+            counts = [0] * len(gpu_indices)
+            self._mine_counts = counts
+            self._mine_gpu_counts_folded = False
+            self._mine_gpu_slots = list(range(len(gpu_indices)))
+            self._mine_gpu_slot = 0
+            found_nonce, found_kind, worker_detail, exhausted, \
+                newly_failed = self._mine_combined(
+                    prefix, suffix, target_bytes, 0,
+                    active_indices, active_names, counts,
+                    stop_event, base_height, base_version,
+                    gpu_slots=[gpu_indices.index(i)
+                               for i in active_indices])
+            for index in active_indices:
+                self._mine_gpu_card_base[index] = \
+                    self._mine_gpu_card_base.get(index, 0) + \
+                    counts[gpu_indices.index(index)]
+            self._mine_gpu_counts_folded = True
+            failed_gpu_set.update(newly_failed)
+            total_attempts += sum(counts)
+            gpu_attempts += sum(counts)
+            if exhausted and found_nonce is None and not stop_event.is_set():
+                mp_failures = 0
+                self.mine_stats['error'] = ''
+                self.log(f'nonce 空间耗尽（累计 {total_attempts} 次），'
+                         f'extranonce={extranonce + 1} 重启GPU挖矿')
+                extranonce += 1
+                continue
+            if worker_detail and found_nonce is None and not stop_event.is_set():
+                mp_failures += 1
+                if mp_failures <= 3:
+                    self.mine_stats['error'] = (
+                        f'mining worker error (retry {mp_failures}/3): '
+                        f'{worker_detail}')
+                    self.log(f'挖矿子进程异常（第{mp_failures}次），'
+                             f'自动重启GPU: {worker_detail}')
+                    # 全部卡失败才走到重试：重新纳入全部勾选卡
+                    # 再试，失败原因保留显示直到真挖起来。
+                    failed_gpu_set.clear()
                     extranonce += 1
+                    stop_event.wait(min(0.5 * mp_failures, 2.0))
                     continue
-                if worker_detail and found_nonce is None and not stop_event.is_set():
-                    mp_failures += 1
-                    if mp_failures <= 3:
-                        self.mine_stats['error'] = (
-                            f'mining worker error (retry {mp_failures}/3): '
-                            f'{worker_detail}')
-                        self.log(f'挖矿子进程异常（第{mp_failures}次），'
-                                 f'自动重启{device}: {worker_detail}')
-                        # 全部卡失败才走到重试：重新纳入全部勾选卡
-                        # 再试，失败原因保留显示直到真挖起来。
-                        failed_gpu_set.clear()
-                        extranonce += 1
-                        stop_event.wait(min(0.5 * mp_failures, 2.0))
-                        continue
-                    raise CycError(
-                        f'{worker_detail} — mining stopped after 3 retries '
-                        f'(device={device}; not falling back to CPU-only)')
-                if found_nonce is not None:
-                    mp_failures = 0
-                    self.mine_stats['error'] = ''
-            elif nproc == 1 or mp_failed:
-                counts = [0]
-                self._mine_counts = counts
-                self._mine_gpu_slot = None
-                self._mine_gpu_slots = []
-                found_nonce, local = self._mine_inline(
-                    prefix, suffix, target_bytes, stop_event,
-                    base_height, base_version, counts)
-                total_attempts += local
-            else:
-                counts = [0] * nproc
-                self._mine_counts = counts
-                self._mine_gpu_slot = None
-                self._mine_gpu_slots = []
-                found_nonce, worker_detail, exhausted = self._mine_subprocess(
-                    prefix, suffix, target_bytes, nproc, counts,
-                    stop_event, base_height, base_version)
-                total_attempts += sum(counts)
-                if exhausted and found_nonce is None and not stop_event.is_set():
-                    # nonce 空间正常扫完（难度1约每块都会碰到）：
-                    # 换 extranonce 改 coinbase/merkle，重启多核继续，
-                    # 不是故障，不报错、不降级。
-                    mp_failures = 0
-                    self.mine_stats['error'] = ''
-                    self.log(f'nonce 空间耗尽（累计 {total_attempts} 次），'
-                             f'extranonce={extranonce + 1} 重启多核挖矿')
-                    extranonce += 1
-                    continue
-                if worker_detail and found_nonce is None and not stop_event.is_set():
-                    mp_failures += 1
-                    if mp_failures <= 3:
-                        self.log(f'挖矿子进程异常（第{mp_failures}次），'
-                                 f'自动重启多核: {worker_detail}')
-                        extranonce += 1
-                        stop_event.wait(min(0.5 * mp_failures, 2.0))
-                        continue
-                    mp_failed = True
-                    self.mine_stats['error'] = (f'mining workers died: {worker_detail}'
-                                                ' — fell back to single-process mining')
-                    self.log('挖矿子进程连续异常，降级本进程挖矿: ' + worker_detail)
-                    continue
-                if found_nonce is not None:
-                    mp_failures = 0
-                    self.mine_stats['error'] = ''
+                raise CycError(
+                    f'{worker_detail} — mining stopped after 3 retries '
+                    f'(device=gpu; not falling back to CPU)')
+            if found_nonce is not None:
+                mp_failures = 0
+                self.mine_stats['error'] = ''
             if stop_event.is_set():
                 return None
             if found_nonce is not None:
@@ -5059,8 +5050,6 @@ class Node:
                 with self.lock:
                     self.mine_stats['attempts'] += total_attempts
                     self.mine_stats['gpu_attempts'] += gpu_attempts
-                    self.mine_stats['cpu_attempts'] += \
-                        total_attempts - gpu_attempts
                     self.mine_stats['last_block_seconds'] = round(elapsed, 3)
                     self.mine_stats['last_hashrate'] = int(total_attempts / elapsed)
                     self.mine_stats['blocks_mined_session'] += 1
@@ -5115,7 +5104,7 @@ class Node:
             self._sync_mine_stats_locked()
             self._mine_done_event.set()
 
-    def generate_to_address(self, n, miner_address, threads=1, coinbase_style='p2pkh', device='cpu', gpu_index=0, gpu_indices=None):
+    def generate_to_address(self, n, miner_address, threads=1, coinbase_style='p2pkh', device='gpu', gpu_index=0, gpu_indices=None):
         n = int(n)
         if n <= 0:
             return []
@@ -5138,17 +5127,12 @@ class Node:
             if not validate_address(miner_address):
                 raise CycError('矿工收款地址无效')
         # 先校验 GPU 再切换：参数/GPU 不可用时不误停正在跑的持续挖矿。
-        gpu_name = ''
-        gpu_names = []
-        if device == 'cpu':
-            gpu_indices = []
-        if device != 'cpu':
-            try:
-                gpu_indices = normalize_gpu_indices(gpu_indices, gpu_index)
-            except ValueError as e:
-                raise CycError(str(e))
-            gpu_names = self._require_gpus(gpu_indices)
-            gpu_name = ', '.join(gpu_names)
+        try:
+            gpu_indices = normalize_gpu_indices(gpu_indices, gpu_index)
+        except ValueError as e:
+            raise CycError(str(e))
+        gpu_names = self._require_gpus(gpu_indices)
+        gpu_name = ', '.join(gpu_names)
         with self.lock:
             if epoch != self._stop_epoch:
                 raise CycError('Generate cancelled by Stop Mining.')
@@ -5233,7 +5217,7 @@ class Node:
             with self.lock:
                 self._finish_mining_locked(session)
 
-    def start_mining(self, miner_address=None, threads=1, coinbase_style='p2pkh', device='cpu', gpu_index=0, gpu_indices=None):
+    def start_mining(self, miner_address=None, threads=1, coinbase_style='p2pkh', device='gpu', gpu_index=0, gpu_indices=None):
         try:
             device = normalize_mining_device(device)
         except ValueError as e:
@@ -5262,17 +5246,12 @@ class Node:
         # GPU 硬门在锁外跑（检测/首次编译 Metal helper 可能数秒到数十秒，
         # 不能堵住界面刷新）；不可用直接抛错，mining 保持 False，
         # 绝不偷偷只跑 CPU 冒充 GPU。
-        gpu_name = ''
-        gpu_names = []
-        if device == 'cpu':
-            gpu_indices = []
-        if device != 'cpu':
-            try:
-                gpu_indices = normalize_gpu_indices(gpu_indices, gpu_index)
-            except ValueError as e:
-                raise CycError(str(e))
-            gpu_names = self._require_gpus(gpu_indices, force=True)
-            gpu_name = ', '.join(gpu_names)
+        try:
+            gpu_indices = normalize_gpu_indices(gpu_indices, gpu_index)
+        except ValueError as e:
+            raise CycError(str(e))
+        gpu_names = self._require_gpus(gpu_indices, force=True)
+        gpu_name = ', '.join(gpu_names)
         with self.lock:
             if epoch != self._stop_epoch:
                 raise CycError('Start Mining cancelled by Stop Mining.')
@@ -5907,7 +5886,7 @@ class Node:
                             continue
                         # 旧 peer getdata 限速 120/分钟：pacing 110
                         agent = st['peer'].get('agent') or ''
-                        if '1.0.20' not in agent and '1.0.21' not in agent and '1.0.22' not in agent and '1.0.24' not in agent and '1.0.25' not in agent and '1.0.26' not in agent and '1.0.27' not in agent:
+                        if '1.0.20' not in agent and '1.0.21' not in agent and '1.0.22' not in agent and '1.0.24' not in agent and '1.0.25' not in agent and '1.0.26' not in agent and '1.0.27' not in agent and '1.0.28' not in agent and '1.0.29' not in agent and '1.0.30' not in agent and '1.0.31' not in agent:
                             st['req_times'] = [t for t in st['req_times']
                                                if now - t < 60]
                             if len(st['req_times']) >= 110:
@@ -6889,9 +6868,9 @@ class Node:
             if not addr:
                 visible = [e for e in self.wallet['addresses'] if not e.get('change')]
                 addr = visible[0]['address']
-            return self.generate_to_address(n, addr, threads=int(arg(2, 1)), coinbase_style=str(arg(3, 'p2pkh') or 'p2pkh'), device=str(arg(4, 'cpu') or 'cpu'), gpu_index=int(arg(5, 0) or 0), gpu_indices=arg(6, None))
+            return self.generate_to_address(n, addr, threads=int(arg(2, 1)), coinbase_style=str(arg(3, 'p2pkh') or 'p2pkh'), device=str(arg(4, 'gpu') or 'gpu'), gpu_index=int(arg(5, 0) or 0), gpu_indices=arg(6, None))
         if method == 'startmining':
-            return self.start_mining(arg(0), threads=int(arg(1, 1)), coinbase_style=str(arg(2, 'p2pkh') or 'p2pkh'), device=str(arg(3, 'cpu') or 'cpu'), gpu_index=int(arg(4, 0) or 0), gpu_indices=arg(5, None))
+            return self.start_mining(arg(0), threads=int(arg(1, 1)), coinbase_style=str(arg(2, 'p2pkh') or 'p2pkh'), device=str(arg(3, 'gpu') or 'gpu'), gpu_index=int(arg(4, 0) or 0), gpu_indices=arg(5, None))
         if method == 'stopmining':
             return self.stop_mining()
         if method == 'getmininginfo':
@@ -7258,7 +7237,16 @@ def make_handler(node):
             # 1.0.5：LAN 只读（state/blocks/search/estimate）；发送、控制台
             # （dumpprivkey/stop 等全部 RPC）、挖矿、加节点等一律仅本机，
             # 否则同 WiFi 任何人可盗币/停节点。私钥/备份本就仅本机。
-            if action != 'estimate':
+            # 1.0.30 豁免一处：本机回环 console sendrawtransaction 免 UI
+            # 令牌。广播已签名原始交易动不了节点钱包（签名在交易里，
+            # 节点只是转发/入池，审核照常）；同机索引器的隐私中继/
+            # 水龙头/闪兑以独立用户运行、读不到 0700 数据目录的
+            # .ui-token，需要此通道。远程来源仍拒（回环检查不放宽），
+            # console 其他方法与 /api 其他 action 照旧要令牌。
+            if action == 'console' and data.get('method') == \
+                    'sendrawtransaction':
+                self._require_local('广播交易')
+            elif action != 'estimate':
                 self._require_ui_token('该操作')
             if action == 'newaddress':
                 return {'address': node.new_address(data.get('label', ''))}
@@ -7290,7 +7278,7 @@ def make_handler(node):
                 return node.start_mining(data.get('miner') or None,
                                          threads=int(data.get('threads', 1)),
                                          coinbase_style=data.get('coinbase_style', 'p2pkh'),
-                                         device=data.get('device', 'cpu'),
+                                         device=data.get('device', 'gpu'),
                                          gpu_index=int(data.get('gpu_index', 0) or 0),
                                          gpu_indices=data.get('gpu_indices'))
             if action == 'stopmining':
@@ -7300,7 +7288,7 @@ def make_handler(node):
                 hashes = node.generate_to_address(int(data.get('n', 1)), miner,
                                                   threads=int(data.get('threads', 1)),
                                                   coinbase_style=data.get('coinbase_style', 'p2pkh'),
-                                                  device=data.get('device', 'cpu'),
+                                                  device=data.get('device', 'gpu'),
                                                   gpu_index=int(data.get('gpu_index', 0) or 0),
                                                   gpu_indices=data.get('gpu_indices'))
                 with node.lock:

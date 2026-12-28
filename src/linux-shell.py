@@ -37,7 +37,7 @@ import subprocess
 import sys
 import time
 
-VERSION = '1.0.27'
+VERSION = '1.0.31'
 HERE = os.path.dirname(os.path.realpath(os.path.abspath(__file__)))
 
 INSTALL_HINT = """\

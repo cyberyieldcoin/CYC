@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""组装 CYC Core 1.0.27 Windows x64 发布包（Bitcoin Core Windows 包模式）。
+"""组装 CYC Core 1.0.31 Windows x64 发布包（Bitcoin Core Windows 包模式）。
 
-不改 Mac 包：独立脚本、独立产物 CYC-Core-1.0.27-win64.zip。
+不改 Mac 包：独立脚本、独立产物 CYC-Core-1.0.31-win64.zip。
 捆绑官方 python.org embeddable Python（免安装），下载校验和写死核对。
 用法：python3 build_windows_package.py [embed-zip 路径]
   默认 /tmp/cyc-win/python-3.13.17-embed-amd64.zip，不存在则从
@@ -14,7 +14,7 @@ src/third_party/webview2/README.md，构建时校验写死哈希）。
 import hashlib, os, shutil, subprocess, sys, urllib.request, zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DIST_NAME = 'CYC-Core-1.0.27-win64'
+DIST_NAME = 'CYC-Core-1.0.31-win64'
 DIST = os.path.join(ROOT, DIST_NAME)
 ZIP = os.path.join(ROOT, DIST_NAME + '.zip')
 ICON = os.path.expanduser('~/workspace/cyc-coin/cyc-icon.png')
@@ -40,7 +40,7 @@ WEBVIEW2_SHA256 = {
                            '5a87d4b2a08e12e2b60ce54d94596044'),
 }
 
-README_WIN = '''# Cyber Yield Coin (CYC) Core 1.0.27 for Windows (64-bit)
+README_WIN = '''# Cyber Yield Coin (CYC) Core 1.0.31 for Windows (64-bit)
 
 CYC is an independent local test chain, not connected to the Bitcoin
 network. Its coins have no real value and must not be publicly sold or
@@ -53,7 +53,7 @@ Whitepaper: `doc/whitepaper.md`.
 
 ## Quick start
 
-1. Unzip `CYC-Core-1.0.27-win64.zip` to a normal folder
+1. Unzip `CYC-Core-1.0.31-win64.zip` to a normal folder
    (for example your Desktop). Do not run it from inside the zip.
 2. Double-click `CYC-Qt.exe`. If Windows SmartScreen says
    "Windows protected your PC", click **More info**, then **Run anyway**
@@ -353,22 +353,22 @@ def build_launcher(dst_exe):
             raise SystemExit('缺 mingw-w64 且无旧启动器可复用，停下来报告')
         cands.sort()
         old_ver = '.'.join(str(x) for x in cands[-1][0])
-        if len(old_ver) != len('1.0.27'):
-            raise SystemExit(f'旧启动器版本 {old_ver} 与 1.0.27 不等长，'
+        if len(old_ver) != len('1.0.31'):
+            raise SystemExit(f'旧启动器版本 {old_ver} 与 1.0.31 不等长，'
                              '二进制版本串不能等长替换，停下来报告')
         data = open(cands[-1][1], 'rb').read()
         # 等长替换 ascii 文件夹名与 utf16le FileVersion/ProductVersion
         n_ascii = data.count(old_ver.encode())
         n_utf16 = data.count(old_ver.encode('utf-16le'))
-        data = data.replace(old_ver.encode(), b'1.0.27')
+        data = data.replace(old_ver.encode(), b'1.0.31')
         data = data.replace(old_ver.encode('utf-16le'),
-                            '1.0.27'.encode('utf-16le'))
+                            '1.0.31'.encode('utf-16le'))
         if old_ver.encode() in data or \
                 old_ver.encode('utf-16le') in data:
             raise SystemExit('启动器旧版本串未替换干净，拒绝打包')
         with open(dst_exe, 'wb') as f:
             f.write(data)
-        print(f'启动器复用 {cands[-1][1]}（无 mingw，{old_ver}->1.0.27 '
+        print(f'启动器复用 {cands[-1][1]}（无 mingw，{old_ver}->1.0.31 '
               f'等长替换 ascii {n_ascii} 处/utf16 {n_utf16} 处）')
         return
     # WebView2 SDK vendor 文件先核写死哈希，不符拒绝打包（防换文件）
@@ -395,11 +395,11 @@ def build_launcher(dst_exe):
                 '    BLOCK "040904b0"\n    BEGIN\n'
                 '      VALUE "CompanyName", "Cyber Yield Coin"\n'
                 '      VALUE "FileDescription", "Cyber Yield Coin (CYC) Core"\n'
-                '      VALUE "FileVersion", "1.0.27"\n'
+                '      VALUE "FileVersion", "1.0.31"\n'
                 '      VALUE "InternalName", "CYC-Qt"\n'
                 '      VALUE "OriginalFilename", "CYC-Qt.exe"\n'
                 '      VALUE "ProductName", "Cyber Yield Coin (CYC) Core"\n'
-                '      VALUE "ProductVersion", "1.0.27"\n'
+                '      VALUE "ProductVersion", "1.0.31"\n'
                 '    END\n  END\n'
                 '  BLOCK "VarFileInfo"\n  BEGIN\n'
                 '    VALUE "Translation", 0x409, 1200\n  END\nEND\n')
@@ -435,7 +435,7 @@ def main():
         os.makedirs(d, exist_ok=True)
     # 节点代码（与 Mac 包同一份源码，含 Windows datadir 适配）
     for name in ('cycd.py', 'cyc_crypto.py', 'ui.html',
-                 'cyc-miner-worker.py', 'gpu_miner.py', 'metal-miner.swift'):
+                 'gpu_miner.py', 'metal-miner.swift'):
         copy(os.path.join(src, name), os.path.join(lib, name))
     for name, pyname in (('cyc-cli', 'cyc-cli.py'),
                          ('cyc-tx', 'cyc-tx.py'),
@@ -475,7 +475,7 @@ def main():
     with open(os.path.join(doc, 'cyc.conf'), 'w', encoding='utf-8') as f:
         f.write(cycd.DEFAULT_CONF)
     with open(os.path.join(doc, 'README.md'), 'w', encoding='utf-8') as f:
-        f.write('# CYC Core 1.0.27 documentation\n\n'
+        f.write('# CYC Core 1.0.31 documentation\n\n'
                 '- `whitepaper.md`: the CYC whitepaper\n'
                 '- `cyc.conf`: sample configuration (like bitcoin.conf)\n'
                 '- `../README.md`: install and wallet care (Windows)\n')

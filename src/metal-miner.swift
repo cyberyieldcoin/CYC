@@ -6,7 +6,7 @@
 // 模式）。缺命令行工具时节点明确报错引导 xcode-select --install，
 // 不偷偷只跑 CPU 冒充 GPU。
 //
-// 协议与 CPU 矿工 / OpenCL worker 一致：
+// 协议与 OpenCL worker 一致：
 //   --detect：打印一行 JSON {available, backend, devices, reason}
 //   挖矿：stdin 第一行 JSON {prefix: b64, suffix: b64, target: hex,
 //         start, nonce_max, gpu_index}；stdout 逐行

@@ -2,7 +2,7 @@
 """Build the Ubuntu/Debian amd64 .deb for CYC Core (Linux).
 
 Double-click install (GNOME Software / App Center) or:
-    sudo apt install ./cyc-core_1.0.27_amd64.deb
+    sudo apt install ./cyc-core_1.0.31_amd64.deb
 Installs to /opt/cyc-core, adds a "CYC Core" app-menu/desktop icon,
 Depends pulls python3-gi + GTK3 + WebKitGTK + OpenCL (ocl-icd-libopencl1, intel-opencl-icd) automatically.
 Data directory stays ~/.cyc (unchanged from the tar.gz build).

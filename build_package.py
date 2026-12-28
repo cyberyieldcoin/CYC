@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""组装 CYC Core 1.0.27 发布包（Bitcoin Core 发行包模式）。"""
+"""组装 CYC Core 1.0.31 发布包（Bitcoin Core 发行包模式）。"""
 import hashlib, os, shutil, stat, zipfile
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DIST_NAME = 'CYC-Core-1.0.27-arm64-apple-darwin'
+DIST_NAME = 'CYC-Core-1.0.31-arm64-apple-darwin'
 DIST = os.path.join(ROOT, DIST_NAME)
 ZIP = os.path.join(ROOT, DIST_NAME + '.zip')
 ICON = os.path.expanduser('~/workspace/cyc-coin/cyc-icon.png')
@@ -93,7 +93,7 @@ try:
     body=urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=3).read().decode(errors='ignore')
 except Exception:
     body=''
-sys.exit(0 if ('\"1.0.27\"' in body) else 1)
+sys.exit(0 if ('\"1.0.31\"' in body) else 1)
 " 2>/dev/null
 }
 stop_old_graceful() {
@@ -170,8 +170,8 @@ INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleName</key><string>CYC-Qt</string>
   <key>CFBundleDisplayName</key><string>CYC-Qt</string>
   <key>CFBundleIdentifier</key><string>coin.cyberyield.cyc-qt</string>
-  <key>CFBundleVersion</key><string>1.0.27</string>
-  <key>CFBundleShortVersionString</key><string>1.0.27</string>
+  <key>CFBundleVersion</key><string>1.0.31</string>
+  <key>CFBundleShortVersionString</key><string>1.0.31</string>
   <key>CFBundleExecutable</key><string>CYC-Qt</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -198,7 +198,7 @@ def main():
     for d in (app_macos, app_res, lib, bin_dir, doc):
         os.makedirs(d, exist_ok=True)
     # app 内含节点代码（自包含双击启动）
-    for name in ('cycd.py', 'cyc_crypto.py', 'ui.html', 'cyc-miner-worker.py',
+    for name in ('cycd.py', 'cyc_crypto.py', 'ui.html',
                  'gpu_miner.py', 'metal-miner.swift'):
         copy(os.path.join(src, name), os.path.join(app_macos, name))
         copy(os.path.join(src, name), os.path.join(lib, name))
@@ -239,7 +239,7 @@ def main():
     with open(os.path.join(doc, 'cyc.conf'), 'w', encoding='utf-8') as f:
         f.write(cycd.DEFAULT_CONF)
     with open(os.path.join(doc, 'README.md'), 'w', encoding='utf-8') as f:
-        f.write('# CYC Core 1.0.27 documentation\n\n'
+        f.write('# CYC Core 1.0.31 documentation\n\n'
                 '- `whitepaper.md`: the CYC whitepaper\n'
                 '- `cyc.conf`: sample configuration (like bitcoin.conf)\n'
                 '- `TEST-REPORT.md`: full acceptance report\n'

@@ -188,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     @objc private func showAbout(_ sender: Any?) {
         var options: [NSApplication.AboutPanelOptionKey: Any] = [
             .applicationName: "CYC Core",
-            .applicationVersion: "1.0.27",
+            .applicationVersion: "1.0.31",
             .version: "",
         ]
         if let icon = NSImage(contentsOfFile: iconPath) {
@@ -330,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             if let http = response as? HTTPURLResponse, http.statusCode == 200,
                let data = data,
                let body = String(data: data, encoding: .utf8) {
-                healthy = body.contains("\"1.0.27\"")
+                healthy = body.contains("\"1.0.31\"")
             }
             DispatchQueue.main.async { completion(healthy, responded) }
             session.finishTasksAndInvalidate()
