@@ -16,19 +16,19 @@ bar) titled `CYC Core - <wallet name>`. Closing the window stops the node.
 
 | Platform | Package | Size | SHA-256 |
 | --- | --- | --- | --- |
-| macOS (Apple Silicon) | `CYC-Core-1.0.31-arm64-apple-darwin.zip` | 826,784 bytes | `11e6e1f254723056a68d79a22a273e729f849e3c6fd867f0bc10f314f00e815e` |
-| Windows (64-bit) | `CYC-Core-1.0.31-win64.zip` | 7,915,256 bytes | `bc2638b2983e76b3ce5877f2d61aefcaa07c9629bb4c2a331b0cfa97896dbc2b` |
-| Linux (x86_64, .deb) | `cyc-core_1.0.31_amd64.deb` | 317,406 bytes | `8d2179cd53b802c30dd9bfa3abe5be340cd51e848d3b5406e45956b7d1072b28` |
-| Linux (x86_64, tar.gz) | `CYC-Core-1.0.31-x86_64-linux-gnu.tar.gz` | 259,740 bytes | `a5127444cf33154a60499a9d4ef092cb3cb3ad8a162041c6f2bec9245c293a2b` |
+| macOS (Apple Silicon) | `CYC-Core-1.0.32-arm64-apple-darwin.zip` | 827,068 bytes | `70d0f2e3541953372a1fe47a4c624e15d8ba00b01dd249b1340c36f1d0f65c24` |
+| Windows (64-bit) | `CYC-Core-1.0.32-win64.zip` | 7,915,396 bytes | `694383d6b2b1c7f2cc2c2d72631384bdb06541aebcc1a6a5140ea08c5e0c5891` |
+| Linux (x86_64, .deb) | `cyc-core_1.0.32_amd64.deb` | 317,584 bytes | `9c43c6703f7e8a38e0b5db232fb1ce838888bf95f2513b7a9d807654d2e39916` |
+| Linux (x86_64, tar.gz) | `CYC-Core-1.0.32-x86_64-linux-gnu.tar.gz` | 259,889 bytes | `6c6e92ab29b230ea26197d9c0b4271f9571a302e698495be336c2a2d182b665c` |
 
-All platforms are version 1.0.31. This release adds an XMW2 inscription
+All platforms are version 1.0.32. This release widens the XMW2 inscription
 moderation exemption: a text inscription whose first line is exactly
-`XMW2 i/58` (i = 1..58) and whose body is strict canonical base64 is
+`XMW2 i/N` (1 <= i <= N) and whose body is strict canonical base64 is
 exempt from content moderation (mempool policy, not consensus), so
 random base64 data chunks are not falsely rejected by profanity rules;
 anything that does not match that strict format is moderated as usual,
 and the inscription fee and blacklist still apply. Miners should
-upgrade to 1.0.31, otherwise older nodes skip packing XMW2 chunks and
+upgrade to 1.0.32, otherwise older nodes skip packing XMW2 chunks and
 may locally ban their senders. Mining is GPU-only since 1.0.29, with
 multi-GPU mining from 1.0.27: on Windows/Linux every detected GPU can
 be checked to mine at the same time (all checked by default), each
@@ -42,17 +42,17 @@ base64-encoded under `releases/`. Decode and verify the SHA-256 above before use
 
 ```sh
 # macOS (use base64 -D) / Linux (use base64 -d)
-base64 -D -i releases/CYC-Core-1.0.31-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.31-arm64-apple-darwin.zip
-base64 -d releases/cyc-core_1.0.31_amd64.deb.b64 > cyc-core_1.0.31_amd64.deb
-base64 -d releases/CYC-Core-1.0.31-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.31-x86_64-linux-gnu.tar.gz
+base64 -D -i releases/CYC-Core-1.0.32-arm64-apple-darwin.zip.b64 -o CYC-Core-1.0.32-arm64-apple-darwin.zip
+base64 -d releases/cyc-core_1.0.32_amd64.deb.b64 > cyc-core_1.0.32_amd64.deb
+base64 -d releases/CYC-Core-1.0.32-x86_64-linux-gnu.tar.gz.b64 > CYC-Core-1.0.32-x86_64-linux-gnu.tar.gz
 ```
 
 The Windows package is split into parts; reassemble it in PowerShell:
 
 ```powershell
-$b64 = (Get-Content releases\CYC-Core-1.0.31-win64.zip.b64.part* -Raw) -replace '\s',''
-[IO.File]::WriteAllBytes('CYC-Core-1.0.31-win64.zip', [Convert]::FromBase64String($b64))
-Get-FileHash CYC-Core-1.0.31-win64.zip -Algorithm SHA256
+$b64 = (Get-Content releases\CYC-Core-1.0.32-win64.zip.b64.part* -Raw) -replace '\s',''
+[IO.File]::WriteAllBytes('CYC-Core-1.0.32-win64.zip', [Convert]::FromBase64String($b64))
+Get-FileHash CYC-Core-1.0.32-win64.zip -Algorithm SHA256
 ```
 
 ### macOS
@@ -73,10 +73,10 @@ Get-FileHash CYC-Core-1.0.31-win64.zip -Algorithm SHA256
    No Python installation is needed (a trimmed official python.org
    embeddable Python 3.13.17 is bundled).
 
-### Linux (1.0.31)
+### Linux (1.0.32)
 
 Recommended on Debian/Ubuntu: decode the `.deb` as above, then
-**double-click `cyc-core_1.0.31_amd64.deb`** and click Install. It
+**double-click `cyc-core_1.0.32_amd64.deb`** and click Install. It
 installs to `/opt/cyc-core`, adds a **CYC Core** desktop icon, and
 declares its dependencies (Python 3.10+, GTK/WebKitGTK, and the
 OpenCL runtime `ocl-icd-libopencl1` + `intel-opencl-icd` for Intel
@@ -95,7 +95,7 @@ sudo apt install ocl-icd-libopencl1 intel-opencl-icd
 then close and reopen the wallet; the GPU should become selectable.
 
 Tarball alternative (any distro): `tar xzf
-CYC-Core-1.0.31-x86_64-linux-gnu.tar.gz`, then run `bin/cyc-qt`.
+CYC-Core-1.0.32-x86_64-linux-gnu.tar.gz`, then run `bin/cyc-qt`.
 Needs Python 3.10+ and GTK/WebKitGTK:
 `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1`
 (Fedora: `python3-gobject gtk3 webkit2gtk4.1`;
